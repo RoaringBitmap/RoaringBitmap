@@ -1692,17 +1692,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserializeLegacy(DataInput in) throws IOException {
-    this.clear();
-
-    signedLongs = in.readBoolean();
+    boolean deserializedSignedLongs = in.readBoolean();
 
     int nbHighs = in.readInt();
+    if (nbHighs < 0) {
+      throw new IOException("Invalid legacy serialization bucket count");
+    }
 
+    // Build into a separate map, so that a malformed input leaves this bitmap unchanged
     // Other NavigableMap may accept a target capacity
-    if (signedLongs) {
-      highToBitmap = new TreeMap<>();
+    NavigableMap<Integer, BitmapDataProvider> deserialized;
+    if (deserializedSignedLongs) {
+      deserialized = new TreeMap<>();
     } else {
-      highToBitmap = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+      deserialized = new TreeMap<>(RoaringIntPacking.unsignedComparator());
     }
 
     for (int i = 0; i < nbHighs; i++) {
@@ -1716,9 +1719,18 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
       }
 
-      highToBitmap.put(high, provider);
+      if (deserialized.containsKey(high)) {
+        // a duplicate key would otherwise silently replace the previous bucket
+        throw new IOException("Bucket keys must be distinct");
+      }
+      // skip empty buckets, as deserializePortable does: they hold no value
+      if (provider.getLongCardinality() > 0) {
+        deserialized.put(high, provider);
+      }
     }
 
+    signedLongs = deserializedSignedLongs;
+    highToBitmap = deserialized;
     resetPerfHelpers();
   }
 
