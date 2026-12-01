@@ -171,9 +171,7 @@ public class ContainerBatchIteratorTest {
 
   public static Stream<Arguments> containersForAdvanceAfterBatch() {
     return Stream.of(
-            new ArrayContainer(63, 67),
-            new BitmapContainer(63, 67),
-            new RunContainer(63, 67))
+            new ArrayContainer(63, 67), new BitmapContainer(63, 67), new RunContainer(63, 67))
         .map(container -> Arguments.of(container.getContainerName(), container));
   }
 
