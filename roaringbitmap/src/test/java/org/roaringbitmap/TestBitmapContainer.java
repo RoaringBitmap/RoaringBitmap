@@ -1408,4 +1408,93 @@ public class TestBitmapContainer {
     bc = bc.add((char) 65535);
     assertTrue(bc.contains(new RunContainer().add(65530, 65536)));
   }
+
+  private static long[] randomRunsBitmap(Random r, int iter) {
+    long[] words = new long[1024];
+    int nranges = r.nextInt(200);
+    for (int k = 0; k < nranges; k++) {
+      int s = r.nextInt(65536);
+      int e = Math.min(s + 1 + r.nextInt(700), 65536);
+      Util.setBitmapRange(words, s, e);
+    }
+    if (iter % 3 == 0) {
+      for (int i = r.nextInt(1024); i < 1024; i += 1 + r.nextInt(40)) {
+        words[i] = r.nextLong();
+      }
+    }
+    if (iter % 7 == 0) {
+      words[1023] |= 1L << 63;
+    }
+    if (iter % 11 == 0) {
+      words[0] |= 1L;
+    }
+    return words;
+  }
+
+  private static int bruteForceNumberOfRuns(long[] words) {
+    int runs = 0;
+    boolean prev = false;
+    for (int i = 0; i < 65536; i++) {
+      boolean cur = (words[i >>> 6] & (1L << i)) != 0;
+      if (cur && !prev) {
+        runs++;
+      }
+      prev = cur;
+    }
+    return runs;
+  }
+
+  private static long[] spacedRunsBitmap(Random r) {
+    // runs spread evenly, around the ~2048 runs threshold
+    long[] words = new long[1024];
+    int nruns = 1 + r.nextInt(5000);
+    int step = 65536 / nruns;
+    int maxLen = 1 + r.nextInt(step);
+    for (int k = 0; k < nruns; k++) {
+      int l = Math.max(Math.min(1 + r.nextInt(maxLen), step - 1), 1);
+      int s = k * step + r.nextInt(step - l + 1);
+      Util.setBitmapRange(words, s, s + l);
+    }
+    return words;
+  }
+
+  @Test
+  public void numberOfRunsBruteForce() {
+    Random r = new Random(2);
+    for (int iter = 0; iter < 2000; iter++) {
+      long[] words = randomRunsBitmap(r, iter);
+      int expected = bruteForceNumberOfRuns(words);
+      BitmapContainer bc =
+          new BitmapContainer(words, Util.cardinalityInBitmapRange(words, 0, 65536));
+      assertEquals(expected, bc.numberOfRuns(), "iter " + iter);
+      for (int limit : new int[] {0, 1, 100, 2047, 40000}) {
+        int got = bc.numberOfRunsUpTo(limit);
+        if (expected <= limit) {
+          assertEquals(expected, got, "iter " + iter + " limit " + limit);
+        } else {
+          assertTrue(got > limit && got <= expected, "iter " + iter + " limit " + limit);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void runOptimizeChoiceAroundThreshold() {
+    Random r = new Random(3);
+    for (int iter = 0; iter < 3000; iter++) {
+      long[] words = spacedRunsBitmap(r);
+      int card = Util.cardinalityInBitmapRange(words, 0, 65536);
+      int runs = bruteForceNumberOfRuns(words);
+      BitmapContainer bc = new BitmapContainer(words.clone(), card);
+      Container c = bc.runOptimize();
+      boolean expectRun = RunContainer.serializedSizeInBytes(runs) < bc.getArraySizeInBytes();
+      assertEquals(expectRun, c instanceof RunContainer, "iter " + iter + " runs " + runs);
+      assertEquals(card, c.getCardinality(), "iter " + iter);
+      if (expectRun) {
+        assertEquals(runs, ((RunContainer) c).numberOfRuns(), "iter " + iter);
+      } else {
+        assertTrue(c == bc, "iter " + iter);
+      }
+    }
+  }
 }

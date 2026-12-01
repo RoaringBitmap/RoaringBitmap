@@ -39,12 +39,6 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   private static final long serialVersionUID = 3L;
 
-  // bail out early when the number of runs is excessive, without
-  // an exact count (just a decent lower bound)
-  private static final int BLOCKSIZE = 128;
-
-  // 64 words can have max 32 runs per word, max 2k runs
-
   /**
    * optimization flag: whether the cardinality of the bitmaps is maintained through branchless
    * operation
@@ -1340,119 +1334,60 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   int numberOfRuns() {
-    if (BufferUtil.isBackedBySimpleArray(this.bitmap)) {
-      long[] src = this.bitmap.array();
-      int numRuns = 0;
-      long nextWord = src[0];
-
-      for (int i = 0; i < src.length - 1; i++) {
-        long word = nextWord;
-        nextWord = src[i + 1];
-        numRuns += Long.bitCount((~word) & (word << 1)) + (int) ((word >>> 63) & ~nextWord);
-      }
-
-      long word = nextWord;
-      numRuns += Long.bitCount((~word) & (word << 1));
-      if ((word & 0x8000000000000000L) != 0) {
-        numRuns++;
-      }
-
-      return numRuns;
-    } else {
-      int numRuns = 0;
-      long nextWord = bitmap.get(0);
-      int len = bitmap.limit();
-
-      for (int i = 0; i < len - 1; i++) {
-        long word = nextWord;
-        nextWord = bitmap.get(i + 1);
-        numRuns += Long.bitCount((~word) & (word << 1)) + (int) ((word >>> 63) & ~nextWord);
-      }
-
-      long word = nextWord;
-      numRuns += Long.bitCount((~word) & (word << 1));
-      if ((word & 0x8000000000000000L) != 0) {
-        numRuns++;
-      }
-
-      return numRuns;
-    }
+    return numberOfRunsUpTo(Integer.MAX_VALUE);
   }
 
   /**
-   * Computes the number of runs
+   * Counts the runs, but may stop counting and return a partial count once it exceeds limit.
+   * Any returned value greater than limit is a lower bound on the number of runs; otherwise it
+   * is exact. Blocks of 8 empty words are skipped.
    *
-   * @return the number of runs
+   * @param limit number of runs beyond which counting is pointless
+   * @return the number of runs, or a lower bound greater than limit
    */
-  private int numberOfRunsAdjustment() {
-    int ans = 0;
+  int numberOfRunsUpTo(int limit) {
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
-      long[] b = bitmap.array();
-      long nextWord = b[0];
-      for (int i = 0; i < b.length - 1; i++) {
-        final long word = nextWord;
-
-        nextWord = b[i + 1];
-        ans += (int) ((word >>> 63) & ~nextWord);
+      final long[] b = bitmap.array();
+      int numRuns = 0;
+      long carry = 0; // top bit of the previous word
+      for (int i = 0; i + 8 <= b.length; i += 8) {
+        long w0 = b[i];
+        long w1 = b[i + 1];
+        long w2 = b[i + 2];
+        long w3 = b[i + 3];
+        long w4 = b[i + 4];
+        long w5 = b[i + 5];
+        long w6 = b[i + 6];
+        long w7 = b[i + 7];
+        if ((w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7) == 0) {
+          carry = 0;
+          continue;
+        }
+        numRuns +=
+            Long.bitCount(w0 & ~((w0 << 1) | carry))
+                + Long.bitCount(w1 & ~((w1 << 1) | (w0 >>> 63)))
+                + Long.bitCount(w2 & ~((w2 << 1) | (w1 >>> 63)))
+                + Long.bitCount(w3 & ~((w3 << 1) | (w2 >>> 63)))
+                + Long.bitCount(w4 & ~((w4 << 1) | (w3 >>> 63)))
+                + Long.bitCount(w5 & ~((w5 << 1) | (w4 >>> 63)))
+                + Long.bitCount(w6 & ~((w6 << 1) | (w5 >>> 63)))
+                + Long.bitCount(w7 & ~((w7 << 1) | (w6 >>> 63)));
+        carry = w7 >>> 63;
+        if (numRuns > limit) {
+          return numRuns;
+        }
       }
-
-      final long word = nextWord;
-
-      if ((word & 0x8000000000000000L) != 0) {
-        ans++;
-      }
-
-    } else {
-      long nextWord = bitmap.get(0);
-      int len = bitmap.limit();
-      for (int i = 0; i < len - 1; i++) {
-        final long word = nextWord;
-
-        nextWord = bitmap.get(i + 1);
-        ans += (int) ((word >>> 63) & ~nextWord);
-      }
-
-      final long word = nextWord;
-
-      if ((word & 0x8000000000000000L) != 0) {
-        ans++;
-      }
+      return numRuns;
     }
-    return ans;
-  }
-
-  /**
-   * Counts how many runs there is in the bitmap, up to a maximum
-   *
-   * @param mustNotExceed maximum of runs beyond which counting is pointless
-   * @return estimated number of courses
-   */
-  private int numberOfRunsLowerBound(int mustNotExceed) {
     int numRuns = 0;
-    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
-      long[] b = bitmap.array();
-
-      for (int blockOffset = 0; blockOffset + BLOCKSIZE <= b.length; blockOffset += BLOCKSIZE) {
-
-        for (int i = blockOffset; i < blockOffset + BLOCKSIZE; i++) {
-          long word = b[i];
-          numRuns += Long.bitCount((~word) & (word << 1));
-        }
-        if (numRuns > mustNotExceed) {
-          return numRuns;
-        }
-      }
-    } else {
-      int len = bitmap.limit();
-      for (int blockOffset = 0; blockOffset < len; blockOffset += BLOCKSIZE) {
-
-        for (int i = blockOffset; i < blockOffset + BLOCKSIZE; i++) {
-          long word = bitmap.get(i);
-          numRuns += Long.bitCount((~word) & (word << 1));
-        }
-        if (numRuns > mustNotExceed) {
-          return numRuns;
-        }
+    long carry = 0;
+    final int len = bitmap.limit();
+    for (int i = 0; i < len; i++) {
+      long word = bitmap.get(i);
+      numRuns += Long.bitCount(word & ~((word << 1) | carry));
+      carry = word >>> 63;
+      if ((i & 7) == 7 && numRuns > limit) {
+        return numRuns;
       }
     }
     return numRuns;
@@ -1668,17 +1603,8 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   public MappeableContainer runOptimize() {
-    int numRuns = numberOfRunsLowerBound(MAXRUNS); // decent choice
-
-    int sizeAsRunContainerLowerBound = MappeableRunContainer.serializedSizeInBytes(numRuns);
-
-    if (sizeAsRunContainerLowerBound >= getArraySizeInBytes()) {
-      return this;
-    }
-    // else numRuns is a relatively tight bound that needs to be exact
-    // in some cases (or if we need to make the runContainer the right
-    // size)
-    numRuns += numberOfRunsAdjustment();
+    // exact if at most MAXRUNS; otherwise a run container cannot be smaller
+    int numRuns = numberOfRunsUpTo(MAXRUNS);
     int sizeAsRunContainer = MappeableRunContainer.serializedSizeInBytes(numRuns);
 
     if (getArraySizeInBytes() > sizeAsRunContainer) {
