@@ -247,6 +247,20 @@ public class R64NavigableBSITest {
     Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
   }
 
+  @Test
+  public void testNotEQOutOfRangePredicate() {
+    bsi = new Roaring64NavigableMapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+
+    // maxValue is 99, so the slice array holds 7 bits. The predicate 129 (= 128 + 1)
+    // is greater than maxValue but shares its low 7 bits with the value 1 stored for
+    // column 2. No stored value equals 129, so NEQ must match every column.
+    Roaring64NavigableMap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, null);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
   // parallel operation test
   @Test
   public void testGT() {
