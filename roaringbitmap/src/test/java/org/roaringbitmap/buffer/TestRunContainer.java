@@ -115,6 +115,12 @@ public class TestRunContainer {
     return ans;
   }
 
+  // a run container holding the values of c, however many runs it has
+  private static MappeableRunContainer runContainerOf(MappeableContainer c) {
+    MappeableBitmapContainer bc = c.toBitmapContainer();
+    return new MappeableRunContainer(bc, bc.numberOfRuns());
+  }
+
   private static void getSetOfMappeableRunContainers(
       ArrayList<MappeableRunContainer> set, ArrayList<MappeableContainer> setb) {
     MappeableRunContainer r1 = new MappeableRunContainer();
@@ -137,9 +143,10 @@ public class TestRunContainer {
     MappeableRunContainer r3 = new MappeableRunContainer();
     MappeableContainer b3 = new MappeableArrayContainer();
     for (int k = 0; k < 655536; k += 2) {
-      r3 = (MappeableRunContainer) r3.add((char) k);
       b3 = b3.add((char) k);
     }
+    // more than MappeableRunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r3 = runContainerOf(b3);
     assertEquals(r3, b3);
     set.add(r3);
     setb.add(b3);
@@ -167,9 +174,10 @@ public class TestRunContainer {
     MappeableRunContainer r6 = new MappeableRunContainer();
     MappeableContainer b6 = new MappeableArrayContainer();
     for (int k = 0; k + 1 < 65536; k += 7) {
-      r6 = (MappeableRunContainer) r6.iadd(k, k + 1);
       b6 = b6.iadd(k, k + 1);
     }
+    // more than MappeableRunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r6 = runContainerOf(b6);
     assertEquals(r6, b6);
     set.add(r6);
     setb.add(b6);
@@ -177,9 +185,10 @@ public class TestRunContainer {
     MappeableRunContainer r7 = new MappeableRunContainer();
     MappeableContainer b7 = new MappeableArrayContainer();
     for (int k = 0; k + 1 < 65536; k += 11) {
-      r7 = (MappeableRunContainer) r7.iadd(k, k + 1);
       b7 = b7.iadd(k, k + 1);
     }
+    // more than MappeableRunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r7 = runContainerOf(b7);
     assertEquals(r7, b7);
     set.add(r7);
     setb.add(b7);
@@ -2863,5 +2872,128 @@ public class TestRunContainer {
     }
     MappeableContainer inPlace = run.clone().iandNot((MappeableArrayContainer) array);
     assertEquals(result, inPlace);
+  }
+
+  // a run container holding the single-value runs 0, 2, 4, ..., 2 * (MAX_RUNS - 1)
+  private static MappeableContainer runContainerWithMaxRuns() {
+    MappeableContainer c = new MappeableRunContainer();
+    for (int k = 0; k < MappeableRunContainer.MAX_RUNS; ++k) {
+      c = c.add((char) (2 * k));
+    }
+    assertTrue(c instanceof MappeableRunContainer);
+    assertEquals(MappeableRunContainer.MAX_RUNS, c.numberOfRuns());
+    return c;
+  }
+
+  // the values of runContainerWithMaxRuns(), plus the extra values
+  private static MappeableContainer arrayWithMaxRunsPlus(int... extra) {
+    MappeableContainer c = new MappeableArrayContainer();
+    for (int k = 0; k < MappeableRunContainer.MAX_RUNS; ++k) {
+      c = c.add((char) (2 * k));
+    }
+    for (int x : extra) {
+      c = c.add((char) x);
+    }
+    return c;
+  }
+
+  // a run container holding [0, 65536) minus the values 1, 3, ..., 2 * (MAX_RUNS - 1) - 1
+  private static MappeableContainer fullRunContainerWithMaxRuns() {
+    MappeableContainer c = MappeableRunContainer.full();
+    for (int k = 0; k < MappeableRunContainer.MAX_RUNS - 1; ++k) {
+      c = c.remove((char) (2 * k + 1));
+    }
+    assertTrue(c instanceof MappeableRunContainer);
+    assertEquals(MappeableRunContainer.MAX_RUNS, c.numberOfRuns());
+    return c;
+  }
+
+  @Test
+  public void addBeyondMaxRunsConverts() {
+    MappeableContainer c = runContainerWithMaxRuns().add((char) 60000);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    // adding a value that does not create a run keeps the run container
+    assertTrue(runContainerWithMaxRuns().add((char) 2) instanceof MappeableRunContainer);
+    assertTrue(runContainerWithMaxRuns().add((char) 1) instanceof MappeableRunContainer);
+    char next = (char) (2 * MappeableRunContainer.MAX_RUNS - 1); // extends the last run
+    assertTrue(runContainerWithMaxRuns().add(next) instanceof MappeableRunContainer);
+  }
+
+  @Test
+  public void iaddBeyondMaxRunsConverts() {
+    MappeableContainer c = runContainerWithMaxRuns().iadd(60000, 60003);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000, 60001, 60002), c);
+    c = runContainerWithMaxRuns().iadd(60000, 60001);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    c = runContainerWithMaxRuns().add(60000, 60003);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000, 60001, 60002), c);
+    // a range before the first run
+    c = runContainerWithMaxRuns().iadd(1, 2).iadd(0, 1);
+    assertTrue(c instanceof MappeableRunContainer);
+    MappeableContainer shifted = new MappeableRunContainer();
+    for (int k = 0; k < MappeableRunContainer.MAX_RUNS; ++k) {
+      shifted = shifted.add((char) (2 * k + 10));
+    }
+    c = shifted.iadd(0, 3);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(3 + MappeableRunContainer.MAX_RUNS, c.getCardinality());
+    // a range that merges with existing runs keeps the run container
+    assertTrue(runContainerWithMaxRuns().iadd(1, 4) instanceof MappeableRunContainer);
+  }
+
+  @Test
+  public void removeBeyondMaxRunsConverts() {
+    int x = 2 * (MappeableRunContainer.MAX_RUNS - 1) + 1; // splits the last run
+    MappeableContainer c = fullRunContainerWithMaxRuns().remove((char) x);
+    assertTrue(c instanceof MappeableBitmapContainer);
+    assertEquals(65536 - MappeableRunContainer.MAX_RUNS, c.getCardinality());
+    assertFalse(c.contains((char) x));
+    assertTrue(c.contains((char) (x + 1)));
+    // removing at the edge of a run keeps the run container
+    assertTrue(fullRunContainerWithMaxRuns().remove((char) 65535) instanceof MappeableRunContainer);
+    assertTrue(fullRunContainerWithMaxRuns().remove((char) 2) instanceof MappeableRunContainer);
+  }
+
+  @Test
+  public void iremoveBeyondMaxRunsConverts() {
+    int x = 2 * (MappeableRunContainer.MAX_RUNS - 1) + 1;
+    MappeableContainer c = fullRunContainerWithMaxRuns().iremove(x, x + 2);
+    assertTrue(c instanceof MappeableBitmapContainer);
+    assertEquals(65536 - MappeableRunContainer.MAX_RUNS - 1, c.getCardinality());
+    c = fullRunContainerWithMaxRuns().iremove(x, x + 1);
+    assertTrue(c instanceof MappeableBitmapContainer);
+    assertEquals(65536 - MappeableRunContainer.MAX_RUNS, c.getCardinality());
+    c = fullRunContainerWithMaxRuns().remove(x, x + 2);
+    assertTrue(c instanceof MappeableBitmapContainer);
+    assertEquals(65536 - MappeableRunContainer.MAX_RUNS - 1, c.getCardinality());
+    // removing a whole run keeps the run container
+    assertTrue(fullRunContainerWithMaxRuns().iremove(2, 3) instanceof MappeableRunContainer);
+  }
+
+  @Test
+  public void flipBeyondMaxRunsConverts() {
+    MappeableContainer c = runContainerWithMaxRuns().flip((char) 60000);
+    assertTrue(c instanceof MappeableArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    c = fullRunContainerWithMaxRuns().flip((char) 60001);
+    assertTrue(c instanceof MappeableBitmapContainer);
+    assertEquals(65536 - MappeableRunContainer.MAX_RUNS, c.getCardinality());
+  }
+
+  @Test
+  public void runsGrowingOneByOneNeverExceedMaxRuns() {
+    MappeableContainer c = new MappeableRunContainer();
+    for (int k = 0; k < 65536; k += 2) {
+      c = c.add((char) k);
+      if (c instanceof MappeableRunContainer) {
+        assertTrue(c.numberOfRuns() <= MappeableRunContainer.MAX_RUNS);
+      }
+    }
+    assertEquals(32768, c.getCardinality());
+    assertTrue(c instanceof MappeableBitmapContainer);
   }
 }

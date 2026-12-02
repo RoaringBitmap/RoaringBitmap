@@ -36,6 +36,14 @@ import java.util.Optional;
  */
 public final class MappeableRunContainer extends MappeableContainer implements Cloneable {
   private static final int DEFAULT_INIT_SIZE = 4;
+
+  /**
+   * The largest number of runs we keep in a run container after an in-place update. A run
+   * container with more runs uses more than 8 kB (2 + 4 * 2048 bytes serialized), so a bitmap
+   * container, or an array container, is always smaller.
+   */
+  static final int MAX_RUNS = 2047;
+
   private static final long serialVersionUID = 1L;
 
   private static int branchyBufferedUnsignedInterleavedBinarySearch(
@@ -382,7 +390,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
     makeRoomAtIndex(index + 1);
     setValue(index + 1, k);
     setLength(index + 1, (char) 0);
-    return this;
+    return toBitmapOrArrayIfTooManyRuns();
   }
 
   @Override
@@ -1006,8 +1014,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
     if (begin == end - 1) {
-      add((char) begin);
-      return this;
+      return add((char) begin);
     }
 
     int bIndex =
@@ -1060,7 +1067,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
               makeRoomAtIndex(eIndex + 1);
               setValue(eIndex + 1, (char) begin);
               setLength(eIndex + 1, (char) (end - 1 - begin));
-              return this;
+              return toBitmapOrArrayIfTooManyRuns();
 
             } else {
               bIndex++;
@@ -1089,7 +1096,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
           setValue(0, (char) begin);
           setLength(0, (char) (end - 1 - begin));
         }
-        return this;
+        return toBitmapOrArrayIfTooManyRuns();
       }
     }
   }
@@ -1471,8 +1478,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
     if (begin == end - 1) {
-      remove((char) begin);
-      return this;
+      return remove((char) begin);
     }
 
     int bIndex =
@@ -1522,7 +1528,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
                 makeRoomAtIndex(bIndex);
                 closeValueLength(begin - 1, bIndex);
                 initValueLength(end, bIndex + 1);
-                return this;
+                return toBitmapOrArrayIfTooManyRuns();
               }
               closeValueLength(begin - 1, bIndex);
             }
@@ -2026,7 +2032,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
         makeRoomAtIndex(index + 1);
         this.setValue(index + 1, (char) newvalue);
         this.setLength(index + 1, (char) newlength);
-        return this;
+        return toBitmapOrArrayIfTooManyRuns();
       } else if (offset == le) {
         decrementLength(index);
       }
@@ -2261,6 +2267,15 @@ public final class MappeableRunContainer extends MappeableContainer implements C
   @Override
   public Container toContainer() {
     return new RunContainer(this);
+  }
+
+  // convert to bitmap or array if there are more runs than MAX_RUNS; cheaper than
+  // toEfficientContainer since the cardinality is computed only when converting
+  private MappeableContainer toBitmapOrArrayIfTooManyRuns() {
+    if (this.nbrruns > MAX_RUNS) {
+      return toBitmapOrArrayContainer(getCardinality());
+    }
+    return this;
   }
 
   // convert to bitmap or array *if needed*
