@@ -6226,9 +6226,10 @@ public class TestRoaringBitmap {
     for (int i = 1; i < 65536; i += 2) {
       expected.add(i);
     }
-    long sizeBefore = r.getLongSizeInBytes();
+    // the run container is converted as soon as it has more than RunContainer.MAX_RUNS runs
+    assertFalse(r.hasRunCompression());
+    assertTrue(r.getLongSizeInBytes() < 9000, () -> r.getLongSizeInBytes() + "");
     assertFalse(r.runOptimize());
-    assertTrue(r.getLongSizeInBytes() < sizeBefore / 10, () -> r.getLongSizeInBytes() + "");
     assertFalse(r.hasRunCompression());
     assertEquals(expected, r);
     assertTrue(r.validate());
@@ -6241,9 +6242,10 @@ public class TestRoaringBitmap {
       s.add(i);
     }
     RoaringBitmap copy = s.clone();
-    long sizeBefore2 = s.serializedSizeInBytes();
+    assertFalse(s.hasRunCompression());
+    assertTrue(s.serializedSizeInBytes() < 9000);
     assertFalse(s.runOptimize());
-    assertTrue(s.serializedSizeInBytes() < sizeBefore2 / 10);
+    assertTrue(s.serializedSizeInBytes() < 9000);
     assertEquals(copy, s);
     assertTrue(s.validate());
   }

@@ -91,6 +91,12 @@ public class TestRunContainer {
     return ans;
   }
 
+  // a run container holding the values of c, however many runs it has
+  private static RunContainer runContainerOf(Container c) {
+    BitmapContainer bc = c.toBitmapContainer();
+    return new RunContainer(bc, bc.numberOfRuns());
+  }
+
   private static void getSetOfRunContainers(
       ArrayList<RunContainer> set, ArrayList<Container> setb) {
     RunContainer r1 = new RunContainer();
@@ -115,9 +121,10 @@ public class TestRunContainer {
 
     // mayhaps some of the 655536s were intended to be 65536s?? And later...
     for (int k = 0; k < 655536; k += 2) {
-      r3 = (RunContainer) r3.add((char) k);
       b3 = b3.add((char) k);
     }
+    // more than RunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r3 = runContainerOf(b3);
     assertEquals(r3, b3);
     set.add(r3);
     setb.add(b3);
@@ -145,9 +152,10 @@ public class TestRunContainer {
     RunContainer r6 = new RunContainer();
     Container b6 = new ArrayContainer();
     for (int k = 0; k + 1 < 65536; k += 7) {
-      r6 = (RunContainer) r6.iadd(k, k + 1);
       b6 = b6.iadd(k, k + 1);
     }
+    // more than RunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r6 = runContainerOf(b6);
     assertEquals(r6, b6);
     set.add(r6);
     setb.add(b6);
@@ -155,9 +163,10 @@ public class TestRunContainer {
     RunContainer r7 = new RunContainer();
     Container b7 = new ArrayContainer();
     for (int k = 0; k + 1 < 65536; k += 11) {
-      r7 = (RunContainer) r7.iadd(k, k + 1);
       b7 = b7.iadd(k, k + 1);
     }
+    // more than RunContainer.MAX_RUNS runs: built directly, add() would convert it
+    r7 = runContainerOf(b7);
     assertEquals(r7, b7);
     set.add(r7);
     setb.add(b7);
@@ -4007,5 +4016,128 @@ public class TestRunContainer {
     }
     Container inPlace = run.clone().iandNot((ArrayContainer) array);
     assertEquals(result, inPlace);
+  }
+
+  // a run container holding the single-value runs 0, 2, 4, ..., 2 * (MAX_RUNS - 1)
+  private static Container runContainerWithMaxRuns() {
+    Container c = new RunContainer();
+    for (int k = 0; k < RunContainer.MAX_RUNS; ++k) {
+      c = c.add((char) (2 * k));
+    }
+    assertTrue(c instanceof RunContainer);
+    assertEquals(RunContainer.MAX_RUNS, c.numberOfRuns());
+    return c;
+  }
+
+  // the values of runContainerWithMaxRuns(), plus the extra values
+  private static Container arrayWithMaxRunsPlus(int... extra) {
+    Container c = new ArrayContainer();
+    for (int k = 0; k < RunContainer.MAX_RUNS; ++k) {
+      c = c.add((char) (2 * k));
+    }
+    for (int x : extra) {
+      c = c.add((char) x);
+    }
+    return c;
+  }
+
+  // a run container holding [0, 65536) minus the values 1, 3, ..., 2 * (MAX_RUNS - 1) - 1
+  private static Container fullRunContainerWithMaxRuns() {
+    Container c = RunContainer.full();
+    for (int k = 0; k < RunContainer.MAX_RUNS - 1; ++k) {
+      c = c.remove((char) (2 * k + 1));
+    }
+    assertTrue(c instanceof RunContainer);
+    assertEquals(RunContainer.MAX_RUNS, c.numberOfRuns());
+    return c;
+  }
+
+  @Test
+  public void addBeyondMaxRunsConverts() {
+    Container c = runContainerWithMaxRuns().add((char) 60000);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    // adding a value that does not create a run keeps the run container
+    assertTrue(runContainerWithMaxRuns().add((char) 2) instanceof RunContainer);
+    assertTrue(runContainerWithMaxRuns().add((char) 1) instanceof RunContainer);
+    char next = (char) (2 * RunContainer.MAX_RUNS - 1); // extends the last run
+    assertTrue(runContainerWithMaxRuns().add(next) instanceof RunContainer);
+  }
+
+  @Test
+  public void iaddBeyondMaxRunsConverts() {
+    Container c = runContainerWithMaxRuns().iadd(60000, 60003);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000, 60001, 60002), c);
+    c = runContainerWithMaxRuns().iadd(60000, 60001);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    c = runContainerWithMaxRuns().add(60000, 60003);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000, 60001, 60002), c);
+    // a range before the first run
+    c = runContainerWithMaxRuns().iadd(1, 2).iadd(0, 1);
+    assertTrue(c instanceof RunContainer);
+    Container shifted = new RunContainer();
+    for (int k = 0; k < RunContainer.MAX_RUNS; ++k) {
+      shifted = shifted.add((char) (2 * k + 10));
+    }
+    c = shifted.iadd(0, 3);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(3 + RunContainer.MAX_RUNS, c.getCardinality());
+    // a range that merges with existing runs keeps the run container
+    assertTrue(runContainerWithMaxRuns().iadd(1, 4) instanceof RunContainer);
+  }
+
+  @Test
+  public void removeBeyondMaxRunsConverts() {
+    int x = 2 * (RunContainer.MAX_RUNS - 1) + 1; // splits the last run
+    Container c = fullRunContainerWithMaxRuns().remove((char) x);
+    assertTrue(c instanceof BitmapContainer);
+    assertEquals(65536 - RunContainer.MAX_RUNS, c.getCardinality());
+    assertFalse(c.contains((char) x));
+    assertTrue(c.contains((char) (x + 1)));
+    // removing at the edge of a run keeps the run container
+    assertTrue(fullRunContainerWithMaxRuns().remove((char) 65535) instanceof RunContainer);
+    assertTrue(fullRunContainerWithMaxRuns().remove((char) 2) instanceof RunContainer);
+  }
+
+  @Test
+  public void iremoveBeyondMaxRunsConverts() {
+    int x = 2 * (RunContainer.MAX_RUNS - 1) + 1;
+    Container c = fullRunContainerWithMaxRuns().iremove(x, x + 2);
+    assertTrue(c instanceof BitmapContainer);
+    assertEquals(65536 - RunContainer.MAX_RUNS - 1, c.getCardinality());
+    c = fullRunContainerWithMaxRuns().iremove(x, x + 1);
+    assertTrue(c instanceof BitmapContainer);
+    assertEquals(65536 - RunContainer.MAX_RUNS, c.getCardinality());
+    c = fullRunContainerWithMaxRuns().remove(x, x + 2);
+    assertTrue(c instanceof BitmapContainer);
+    assertEquals(65536 - RunContainer.MAX_RUNS - 1, c.getCardinality());
+    // removing a whole run keeps the run container
+    assertTrue(fullRunContainerWithMaxRuns().iremove(2, 3) instanceof RunContainer);
+  }
+
+  @Test
+  public void flipBeyondMaxRunsConverts() {
+    Container c = runContainerWithMaxRuns().flip((char) 60000);
+    assertTrue(c instanceof ArrayContainer);
+    assertEquals(arrayWithMaxRunsPlus(60000), c);
+    c = fullRunContainerWithMaxRuns().flip((char) 60001);
+    assertTrue(c instanceof BitmapContainer);
+    assertEquals(65536 - RunContainer.MAX_RUNS, c.getCardinality());
+  }
+
+  @Test
+  public void runsGrowingOneByOneNeverExceedMaxRuns() {
+    Container c = new RunContainer();
+    for (int k = 0; k < 65536; k += 2) {
+      c = c.add((char) k);
+      if (c instanceof RunContainer) {
+        assertTrue(c.numberOfRuns() <= RunContainer.MAX_RUNS);
+      }
+    }
+    assertEquals(32768, c.getCardinality());
+    assertTrue(c instanceof BitmapContainer);
   }
 }

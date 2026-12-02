@@ -220,11 +220,10 @@ public class TestReverseIteratorsOfContainers {
 
     @Override
     public Container apply(Container container) {
-      PeekableCharIterator it = container.getCharIterator();
-      container = new RunContainer();
-      while (it.hasNext()) {
-        container = container.add(it.next());
-      }
+      // built directly from a bitmap: adding the values one by one would convert a container
+      // with more than RunContainer.MAX_RUNS runs to an array or a bitmap
+      BitmapContainer bc = container.toBitmapContainer();
+      container = new RunContainer(bc, bc.numberOfRuns());
       if (!(container instanceof RunContainer)) {
         throw new RuntimeException("Not a runContainer");
       }

@@ -2118,9 +2118,10 @@ public class TestRoaring64Bitmap {
       bitmap.add(i); // each value becomes a run of length one
     }
     Roaring64Bitmap expected = bitmap.clone();
-    long before = bitmap.serializedSizeInBytes();
+    // the run container is converted as soon as it has more than RunContainer.MAX_RUNS runs
+    assertTrue(bitmap.serializedSizeInBytes() < 9000);
     assertFalse(bitmap.runOptimize());
-    assertTrue(bitmap.serializedSizeInBytes() < before / 10);
+    assertTrue(bitmap.serializedSizeInBytes() < 9000);
     assertEquals(expected, bitmap);
   }
 
