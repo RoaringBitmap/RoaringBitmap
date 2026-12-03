@@ -1406,21 +1406,16 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
           s1 = highLowContainer.getKeyAtIndex(pos1);
         } else { // s1 > s2
-          getMappeableRoaringArray()
-              .insertNewKeyValueAt(pos1, s2, x2.highLowContainer.getContainerAtIndex(pos2).clone());
-          pos1++;
-          length1++;
-          pos2++;
-          if (pos2 == length2) {
-            break main;
-          }
-          s2 = x2.highLowContainer.getKeyAtIndex(pos2);
+          // source-only insert: bulk-merge the rest (insert per key would be quadratic)
+          getMappeableRoaringArray().mergeBulk(
+              x2.highLowContainer, pos1, pos1, pos2, MutableRoaringArray.MERGE_LAZY_OR_KEEP_TYPE);
+          return;
         }
       }
     }
@@ -1459,7 +1454,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -1510,7 +1505,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -1789,7 +1784,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }

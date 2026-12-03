@@ -71,6 +71,14 @@ public class InPlaceMergeBenchmark {
   }
 
   @Benchmark
+  public int lazyor() {
+    RoaringBitmap receiver = leftTemplate.clone();
+    receiver.lazyor(right);
+    receiver.repairAfterLazy();
+    return receiver.getCardinality();
+  }
+
+  @Benchmark
   public int naivelazyor() {
     RoaringBitmap receiver = leftTemplate.clone();
     receiver.naivelazyor(right);
