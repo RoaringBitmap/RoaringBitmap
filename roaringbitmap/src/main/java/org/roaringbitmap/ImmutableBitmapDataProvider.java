@@ -113,6 +113,20 @@ public interface ImmutableBitmapDataProvider {
   BatchIterator getBatchIterator();
 
   /**
+   * Returns a batch iterator in descending unsigned integer order. Calling advanceIfNeeded
+   * skips values greater than its target, never rewinding. The bitmap must not be modified
+   * during iteration.
+   *
+   * <p>The default implementation fills batches from {@link #getReverseIntIterator()};
+   * implementations should override it with a faster one when they can.
+   *
+   * @return iterator which works on batches of data, in descending order.
+   */
+  default BatchIterator getReverseBatchIterator() {
+    return new PeekableIntIteratorBatchIterator(getReverseIntIterator());
+  }
+
+  /**
    * Estimate of the memory usage of this data structure.
    *
    * Internally, this is computed as a 64-bit counter.

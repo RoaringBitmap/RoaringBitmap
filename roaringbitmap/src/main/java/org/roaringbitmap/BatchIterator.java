@@ -38,14 +38,12 @@ public interface BatchIterator extends Cloneable {
    * Ascending iterators skip unsigned values smaller than target. Descending
    * iterators skip unsigned values greater than target.
    *
-   * The following example uses an ascending iterator.
-   *
    *  The advanceIfNeeded method is used for performance reasons, to skip
    *  over unnecessary repeated calls to next.
    *
    *  Suppose for example that you wish to compute the intersection between
    *  an ordered list of integers (e.g., int[] x = {1,4,5}) and a
-   *  BatchIterator.
+   *  BatchIterator in ascending order.
    *  You might do it as follows...
    *     <pre><code>
    *     int[] buffer = new int[128];

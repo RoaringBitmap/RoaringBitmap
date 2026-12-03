@@ -84,7 +84,7 @@ public class ReverseBatchIteratorBenchmark {
 
   @Benchmark
   public long batch() {
-    RoaringReverseBatchIterator it = bitmap.getReverseBatchIterator();
+    BatchIterator it = bitmap.getReverseBatchIterator();
     long sum = 0;
     while (it.hasNext()) {
       int n = it.nextBatch(buffer);

@@ -4,138 +4,87 @@ package org.roaringbitmap;
  * Iterates over batches in descending unsigned integer order.
  * The bitmap must not be modified during iteration.
  */
-public final class RoaringReverseBatchIterator implements BatchIterator {
+final class RoaringReverseBatchIterator extends ReverseBatchIteratorBase {
   private final RoaringArray containers;
   private int containerIndex;
   private Container container;
-  private int key;
-  private int position;
-  private long word;
-  private int cursor;
+  private char[] array;
+  private long[] words;
+  private RunContainer runs;
 
-  public RoaringReverseBatchIterator(RoaringArray containers) {
+  RoaringReverseBatchIterator(RoaringArray containers) {
     this.containers = containers;
     this.containerIndex = containers.size() - 1;
-    wrap();
+    init();
   }
 
-  private void previousContainer() {
-    --containerIndex;
-    wrap();
+  @Override
+  protected boolean hasContainer() {
+    return containerIndex >= 0;
   }
 
-  private void wrap() {
-    if (containerIndex < 0) {
-      container = null;
-      return;
-    }
+  @Override
+  protected int loadContainer() {
     container = containers.getContainerAtIndex(containerIndex);
-    key = containers.getKeyAtIndex(containerIndex) << 16;
     if (container instanceof ArrayContainer) {
-      position = container.getCardinality() - 1;
-    } else if (container instanceof BitmapContainer) {
-      position = 1023;
-      word = ((BitmapContainer) container).bitmap[position];
-    } else {
-      RunContainer runs = (RunContainer) container;
-      position = runs.numberOfRuns() - 1;
-      cursor = runs.getValue(position) + runs.getLength(position);
+      array = ((ArrayContainer) container).content;
+      return ARRAY;
     }
-  }
-
-  private boolean ready() {
-    while (container != null) {
-      if (container instanceof BitmapContainer) {
-        while (word == 0 && position > 0) {
-          word = ((BitmapContainer) container).bitmap[--position];
-        }
-        if (word != 0) {
-          return true;
-        }
-      } else if (position >= 0) {
-        return true;
-      }
-      previousContainer();
+    if (container instanceof BitmapContainer) {
+      words = ((BitmapContainer) container).bitmap;
+      return BITMAP;
     }
-    return false;
+    runs = (RunContainer) container;
+    return RUN;
   }
 
   @Override
-  public boolean hasNext() {
-    return ready();
+  protected void previousContainer() {
+    --containerIndex;
   }
 
   @Override
-  public int nextBatch(int[] buffer) {
-    int used = 0;
-    while (used < buffer.length && ready()) {
-      if (container instanceof ArrayContainer) {
-        char[] values = ((ArrayContainer) container).content;
-        int count = Math.min(buffer.length - used, position + 1);
-        for (int i = 0; i < count; i++) {
-          buffer[used++] = key | values[position--];
-        }
-      } else if (container instanceof BitmapContainer) {
-        while (word != 0 && used < buffer.length) {
-          int bit = 63 - Long.numberOfLeadingZeros(word);
-          buffer[used++] = key | (position << 6) | bit;
-          word ^= 1L << bit;
-        }
-      } else {
-        RunContainer runs = (RunContainer) container;
-        int count = Math.min(buffer.length - used, cursor - runs.getValue(position) + 1);
-        for (int i = 0; i < count; i++) {
-          buffer[used++] = key | cursor--;
-        }
-        if (cursor < runs.getValue(position) && --position >= 0) {
-          cursor = runs.getValue(position) + runs.getLength(position);
-        }
-      }
-    }
-    return used;
+  protected int containerKey() {
+    return containers.getKeyAtIndex(containerIndex);
   }
 
-  /** Skip unsigned values greater than target, never rewinding. */
   @Override
-  public void advanceIfNeeded(int target) {
-    while (ready() && (key >>> 16) > (target >>> 16)) {
-      previousContainer();
-    }
-    if (!ready() || (key >>> 16) != (target >>> 16)) {
-      return;
-    }
-    int low = target & 0xffff;
-    if (container instanceof ArrayContainer) {
-      ArrayContainer array = (ArrayContainer) container;
-      int found = Util.unsignedBinarySearch(array.content, 0, position + 1, (char) low);
-      position = found < 0 ? -found - 2 : found;
-    } else if (container instanceof BitmapContainer) {
-      int targetWord = low >>> 6;
-      if (targetWord < position) {
-        position = targetWord;
-        word = ((BitmapContainer) container).bitmap[position];
-      }
-      if (targetWord == position) {
-        word &= -1L >>> (63 - (low & 63));
-      }
-    } else {
-      RunContainer runs = (RunContainer) container;
-      while (position >= 0 && runs.getValue(position) > low) {
-        --position;
-      }
-      if (position >= 0) {
-        cursor =
-            Math.min(cursor, Math.min(low, runs.getValue(position) + runs.getLength(position)));
-      }
-    }
+  protected int arrayCardinality() {
+    return container.getCardinality();
+  }
+
+  @Override
+  protected char arrayValue(int index) {
+    return array[index];
+  }
+
+  @Override
+  protected int arraySearch(int end, char value) {
+    return Util.unsignedBinarySearch(array, 0, end, value);
+  }
+
+  @Override
+  protected long bitmapWord(int index) {
+    return words[index];
+  }
+
+  @Override
+  protected int numberOfRuns() {
+    return runs.numberOfRuns();
+  }
+
+  @Override
+  protected int runStart(int index) {
+    return runs.getValue(index);
+  }
+
+  @Override
+  protected int runEnd(int index) {
+    return runs.getValue(index) + runs.getLength(index);
   }
 
   @Override
   public RoaringReverseBatchIterator clone() {
-    try {
-      return (RoaringReverseBatchIterator) super.clone();
-    } catch (CloneNotSupportedException e) {
-      throw new IllegalStateException(e);
-    }
+    return (RoaringReverseBatchIterator) super.clone();
   }
 }

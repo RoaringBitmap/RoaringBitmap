@@ -1530,14 +1530,8 @@ public class ImmutableRoaringBitmap
     return new ImmutableRoaringReverseIntIterator();
   }
 
-  /**
-   * Returns a batch iterator in descending unsigned integer order.
-   * Calling advanceIfNeeded skips values greater than its target, never rewinding.
-   * The bitmap must not be modified during iteration.
-   *
-   * @return a reverse batch iterator
-   */
-  public RoaringReverseBatchIterator getReverseBatchIterator() {
+  @Override
+  public BatchIterator getReverseBatchIterator() {
     return new RoaringReverseBatchIterator(
         highLowContainer == null
             ? null
