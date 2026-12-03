@@ -1531,6 +1531,14 @@ public class ImmutableRoaringBitmap
   }
 
   @Override
+  public BatchIterator getReverseBatchIterator() {
+    return new RoaringReverseBatchIterator(
+        highLowContainer == null
+            ? null
+            : highLowContainer.getContainerPointer(highLowContainer.size() - 1));
+  }
+
+  @Override
   public BatchIterator getBatchIterator() {
     return new RoaringBatchIterator(null == highLowContainer ? null : getContainerPointer());
   }

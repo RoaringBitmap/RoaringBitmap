@@ -2239,6 +2239,11 @@ public class RoaringBitmap
   }
 
   @Override
+  public BatchIterator getReverseBatchIterator() {
+    return new RoaringReverseBatchIterator(highLowContainer);
+  }
+
+  @Override
   public RoaringBatchIterator getBatchIterator() {
     return new RoaringBatchIterator(highLowContainer);
   }
