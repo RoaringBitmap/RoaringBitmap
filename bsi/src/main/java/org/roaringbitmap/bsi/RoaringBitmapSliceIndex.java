@@ -444,7 +444,7 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
       case EQ:
         return EQ;
       case NEQ:
-        return RoaringBitmap.andNot(fixedFoundSet, EQ);
+        return RoaringBitmap.andNot(RoaringBitmap.and(this.ebM, fixedFoundSet), EQ);
       case GT:
         return RoaringBitmap.and(GT, fixedFoundSet);
       case LT:

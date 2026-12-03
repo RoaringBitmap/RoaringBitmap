@@ -261,6 +261,31 @@ public class R64NavigableBSITest {
     Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
   }
 
+  @Test
+  public void testNotEQWithFoundSet() {
+    bsi = new Roaring64NavigableMapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+    bsi.setValue(5, 1);
+
+    // Column 4 is in the found set but has no value; column 5 has a value but is
+    // outside the found set. Neither may appear in a NEQ result, whether or not the
+    // predicate lies within [minValue, maxValue].
+    Roaring64NavigableMap foundSet = Roaring64NavigableMap.bitmapOf(1, 2, 3, 4);
+    Roaring64NavigableMap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 50, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 51, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 3}, result.toArray());
+    // out of range predicates
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, -1, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
   // parallel operation test
   @Test
   public void testGT() {

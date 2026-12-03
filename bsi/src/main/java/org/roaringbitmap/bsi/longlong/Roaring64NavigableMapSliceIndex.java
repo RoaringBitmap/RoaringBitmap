@@ -479,7 +479,7 @@ public class Roaring64NavigableMapSliceIndex {
       case EQ:
         return EQ;
       case NEQ:
-        return Roaring64NavigableMap.andNot(fixedFoundSet, EQ);
+        return Roaring64NavigableMap.andNot(Roaring64NavigableMap.and(this.ebM, fixedFoundSet), EQ);
       case GT:
         return Roaring64NavigableMap.and(GT, fixedFoundSet);
       case LT:

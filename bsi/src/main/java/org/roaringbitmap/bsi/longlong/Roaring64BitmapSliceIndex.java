@@ -423,7 +423,7 @@ public class Roaring64BitmapSliceIndex {
       case EQ:
         return EQ;
       case NEQ:
-        return Roaring64Bitmap.andNot(fixedFoundSet, EQ);
+        return Roaring64Bitmap.andNot(Roaring64Bitmap.and(this.ebM, fixedFoundSet), EQ);
       case GT:
         return Roaring64Bitmap.and(GT, fixedFoundSet);
       case LT:

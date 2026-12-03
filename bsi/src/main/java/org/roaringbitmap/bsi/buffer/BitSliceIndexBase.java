@@ -384,7 +384,9 @@ public class BitSliceIndexBase {
    */
   public ImmutableRoaringBitmap rangeNEQ(ImmutableRoaringBitmap foundSet, int predicate) {
     ImmutableRoaringBitmap eqBitmap = rangeEQ(foundSet, predicate);
-    return ImmutableRoaringBitmap.andNot(this.ebM, eqBitmap);
+    ImmutableRoaringBitmap candidates =
+        foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    return ImmutableRoaringBitmap.andNot(candidates, eqBitmap);
   }
 
   public ImmutableRoaringBitmap rangeLT(ImmutableRoaringBitmap foundSet, int predicate) {
