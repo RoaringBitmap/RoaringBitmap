@@ -561,6 +561,8 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
       case NEQ:
         if (minValue == maxValue) {
           return minValue == startOrValue ? empty : all;
+        } else if (startOrValue < minValue || startOrValue > maxValue) {
+          return all;
         }
 
         break;

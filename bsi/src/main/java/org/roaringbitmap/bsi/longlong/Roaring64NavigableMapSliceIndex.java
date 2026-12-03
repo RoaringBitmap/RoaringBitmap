@@ -9,8 +9,8 @@ import java.io.DataInputStream;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -372,7 +372,7 @@ public class Roaring64NavigableMapSliceIndex {
 
     for (int i = newBitDepth - 1; i >= oldBitDepth; i--) {
       newBA[i] = new Roaring64NavigableMap();
-      //no need to runOptimize for new created empty bitmap
+      // no need to runOptimize for new created empty bitmap
     }
     this.bA = newBA;
   }
@@ -604,6 +604,8 @@ public class Roaring64NavigableMapSliceIndex {
       case NEQ:
         if (minValue == maxValue) {
           return minValue == startOrValue ? empty : all;
+        } else if (startOrValue < minValue || startOrValue > maxValue) {
+          return all;
         }
 
         break;

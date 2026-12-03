@@ -320,7 +320,6 @@ public class Roaring64BitmapSliceIndex {
       return;
     }
 
-
     Roaring64Bitmap[] newBA = Arrays.copyOf(this.bA, newBitDepth);
 
     for (int i = newBitDepth - 1; i >= oldBitDepth; i--) {
@@ -542,6 +541,8 @@ public class Roaring64BitmapSliceIndex {
       case NEQ:
         if (minValue == maxValue) {
           return minValue == startOrValue ? empty : all;
+        } else if (startOrValue < minValue || startOrValue > maxValue) {
+          return all;
         }
 
         break;
