@@ -222,9 +222,9 @@ public class BitSliceIndexBase {
       case LT:
         return ImmutableRoaringBitmap.and(LT, fixedFoundSet);
       case LE:
-        return ImmutableRoaringBitmap.or(LT, EQ);
+        return ImmutableRoaringBitmap.and(ImmutableRoaringBitmap.or(LT, EQ), fixedFoundSet);
       case GE:
-        return ImmutableRoaringBitmap.or(GT, EQ);
+        return ImmutableRoaringBitmap.and(ImmutableRoaringBitmap.or(GT, EQ), fixedFoundSet);
       default:
         throw new IllegalArgumentException("");
     }
@@ -238,6 +238,10 @@ public class BitSliceIndexBase {
    * see https://github.com/lemire/BitSliceIndex/blob/master/src/main/java/org/roaringbitmap/circuits/comparator/OwenComparator.java
    */
   private ImmutableRoaringBitmap owenGreatEqual(int predicate, ImmutableRoaringBitmap foundSet) {
+    if (predicate <= 0) {
+      // every stored value is non-negative, and predicate - 1 has no zero bit to start from
+      return foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    }
     ImmutableRoaringBitmap lastSpineGate = null;
     int beGtrThan = predicate - 1;
     List<ImmutableRoaringBitmap> orInputs = new ArrayList<>();
