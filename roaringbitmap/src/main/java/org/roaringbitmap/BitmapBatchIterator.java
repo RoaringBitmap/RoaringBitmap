@@ -61,8 +61,14 @@ public final class BitmapBatchIterator implements ContainerBatchIterator {
 
   @Override
   public void advanceIfNeeded(char target) {
-    wordIndex = target >>> 6;
-    word = bitmap.bitmap[wordIndex];
+    int targetWordIndex = target >>> 6;
+    if (targetWordIndex < wordIndex) {
+      return;
+    }
+    if (targetWordIndex > wordIndex) {
+      wordIndex = targetWordIndex;
+      word = bitmap.bitmap[wordIndex];
+    }
     word &= -(1L << target);
   }
 

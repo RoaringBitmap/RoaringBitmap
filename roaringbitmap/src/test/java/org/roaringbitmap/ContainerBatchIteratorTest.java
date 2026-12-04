@@ -169,6 +169,29 @@ public class ContainerBatchIteratorTest {
     assertFalse(container.getBatchIterator().hasNext());
   }
 
+  public static Stream<Arguments> containersForAdvanceAfterBatch() {
+    return Stream.of(
+            new ArrayContainer(63, 67), new BitmapContainer(63, 67), new RunContainer(63, 67))
+        .map(container -> Arguments.of(container.getContainerName(), container));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("containersForAdvanceAfterBatch")
+  public void testAdvanceIfNeededAfterBatch(String type, Container container) {
+    for (char target : new char[] {0, 63, 64, 65}) {
+      ContainerBatchIterator it = container.getBatchIterator();
+      int[] buffer = new int[2];
+      assertEquals(2, it.next(0, buffer));
+      assertArrayEquals(new int[] {63, 64}, buffer);
+      it.advanceIfNeeded(target);
+      assertEquals(2, it.next(0, buffer));
+      assertArrayEquals(new int[] {65, 66}, buffer);
+      assertFalse(it.hasNext());
+      it.advanceIfNeeded((char) 0);
+      assertFalse(it.hasNext());
+    }
+  }
+
   private Container createContainer(int[] expectedValues) {
     Container container = new ArrayContainer();
     for (int value : expectedValues) {
