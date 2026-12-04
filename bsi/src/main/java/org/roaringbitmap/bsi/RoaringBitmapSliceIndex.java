@@ -450,9 +450,9 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
       case LT:
         return RoaringBitmap.and(LT, fixedFoundSet);
       case LE:
-        return RoaringBitmap.and(RoaringBitmap.or(LT, EQ), fixedFoundSet);
+        return RoaringBitmap.or(RoaringBitmap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return RoaringBitmap.and(RoaringBitmap.or(GT, EQ), fixedFoundSet);
+        return RoaringBitmap.or(RoaringBitmap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }

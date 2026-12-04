@@ -429,9 +429,9 @@ public class Roaring64BitmapSliceIndex {
       case LT:
         return Roaring64Bitmap.and(LT, fixedFoundSet);
       case LE:
-        return Roaring64Bitmap.and(Roaring64Bitmap.or(LT, EQ), fixedFoundSet);
+        return Roaring64Bitmap.or(Roaring64Bitmap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return Roaring64Bitmap.and(Roaring64Bitmap.or(GT, EQ), fixedFoundSet);
+        return Roaring64Bitmap.or(Roaring64Bitmap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }

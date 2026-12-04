@@ -485,9 +485,9 @@ public class Roaring64NavigableMapSliceIndex {
       case LT:
         return Roaring64NavigableMap.and(LT, fixedFoundSet);
       case LE:
-        return Roaring64NavigableMap.and(Roaring64NavigableMap.or(LT, EQ), fixedFoundSet);
+        return Roaring64NavigableMap.or(Roaring64NavigableMap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return Roaring64NavigableMap.and(Roaring64NavigableMap.or(GT, EQ), fixedFoundSet);
+        return Roaring64NavigableMap.or(Roaring64NavigableMap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }

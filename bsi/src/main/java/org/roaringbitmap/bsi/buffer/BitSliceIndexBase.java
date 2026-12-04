@@ -222,9 +222,9 @@ public class BitSliceIndexBase {
       case LT:
         return ImmutableRoaringBitmap.and(LT, fixedFoundSet);
       case LE:
-        return ImmutableRoaringBitmap.and(ImmutableRoaringBitmap.or(LT, EQ), fixedFoundSet);
+        return ImmutableRoaringBitmap.or(ImmutableRoaringBitmap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return ImmutableRoaringBitmap.and(ImmutableRoaringBitmap.or(GT, EQ), fixedFoundSet);
+        return ImmutableRoaringBitmap.or(ImmutableRoaringBitmap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }
