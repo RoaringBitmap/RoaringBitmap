@@ -309,6 +309,43 @@ public class BufferBSITest {
     Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
   }
 
+  @Test
+  public void testLEWithFoundSet() {
+    MutableBitSliceIndex bsi = new MutableBitSliceIndex();
+    bsi.setValue(1, 2);
+    bsi.setValue(2, 0);
+    bsi.setValue(3, 5);
+    bsi.setValue(4, 1);
+
+    // Column 2 (value 0) and column 4 (value 1) are below the predicate but outside the
+    // found set, so they must not be returned.
+    MutableRoaringBitmap foundSet = MutableRoaringBitmap.bitmapOf(1, 3);
+    ImmutableRoaringBitmap result = bsi.compare(BitmapSliceIndex.Operation.LE, 2, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.LE, 4, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.RANGE, 1, 4, foundSet);
+    Assertions.assertArrayEquals(new int[] {1}, result.toArray());
+  }
+
+  @Test
+  public void testRangeStartingAtZero() {
+    MutableBitSliceIndex bsi = new MutableBitSliceIndex();
+    bsi.setValue(1, 0);
+    bsi.setValue(2, 3);
+    bsi.setValue(3, 7);
+    bsi.setValue(4, 9);
+
+    // minValue is 0, so a start at or below 0 is clamped to 0.
+    ImmutableRoaringBitmap result = bsi.compare(BitmapSliceIndex.Operation.RANGE, 0, 5, null);
+    Assertions.assertArrayEquals(new int[] {1, 2}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.RANGE, -3, 7, null);
+    Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
+    result =
+        bsi.compare(BitmapSliceIndex.Operation.RANGE, 0, 7, MutableRoaringBitmap.bitmapOf(1, 3, 4));
+    Assertions.assertArrayEquals(new int[] {1, 3}, result.toArray());
+  }
+
   // parallel operation test
 
   @Test
