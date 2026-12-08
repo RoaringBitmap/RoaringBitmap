@@ -674,6 +674,9 @@ public final class FastAggregation {
     while (bitmaps.hasNext()) {
       buffer.add(bitmaps.next());
     }
+    if (buffer.size() == 1) {
+      return buffer.get(0).clone();
+    }
     final long[] sizes = new long[buffer.size()];
     final boolean[] istmp = new boolean[buffer.size()];
     for (int k = 0; k < sizes.length; ++k) {
@@ -731,6 +734,8 @@ public final class FastAggregation {
   public static RoaringBitmap priorityqueue_or(RoaringBitmap... bitmaps) {
     if (bitmaps.length == 0) {
       return new RoaringBitmap();
+    } else if (bitmaps.length == 1) {
+      return bitmaps[0].clone();
     }
     // we buffer the call to getSizeInBytes(), hence the code complexity
     // copy into a RoaringBitmap[]: the varargs array may have a subtype as its runtime type
@@ -794,6 +799,8 @@ public final class FastAggregation {
     // TODO: This code could be faster, see priorityqueue_or
     if (bitmaps.length == 0) {
       return new RoaringBitmap();
+    } else if (bitmaps.length == 1) {
+      return bitmaps[0].clone();
     }
 
     PriorityQueue<RoaringBitmap> pq =

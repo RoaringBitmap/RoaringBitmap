@@ -2,6 +2,7 @@ package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.SeededTestData.TestDataSet.testCase;
 
@@ -427,5 +428,21 @@ public class TestFastAggregation {
     }
     RoaringBitmap expected = FastAggregation.naive_or(bitmaps);
     assertEquals(expected, FastAggregation.priorityqueue_or(bitmaps));
+  }
+
+  @Test
+  public void priorityQueueSingleInputReturnsCopy() {
+    RoaringBitmap input = RoaringBitmap.bitmapOf(1, 2, 3);
+    RoaringBitmap[] results = {
+      FastAggregation.priorityqueue_or(input),
+      FastAggregation.priorityqueue_or(Arrays.asList(input).iterator()),
+      FastAggregation.priorityqueue_xor(input)
+    };
+    for (RoaringBitmap result : results) {
+      assertNotSame(input, result);
+      assertEquals(input, result);
+      result.add(10);
+      assertEquals(RoaringBitmap.bitmapOf(1, 2, 3), input);
+    }
   }
 }
