@@ -887,17 +887,17 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap or(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2) {
-      return x1;
+      return copyOf(x1);
     }
     if (x1 == null) {
-      return x2;
+      return copyOf(x2);
     }
     if (x2 == null) {
-      return x1;
+      return copyOf(x1);
     }
 
+    Roaring64NavigableMap result = new Roaring64NavigableMap();
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
     Iterator<Entry<Integer, BitmapDataProvider>> x2Iterator =
@@ -967,6 +967,30 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     } else {
       throw new UnsupportedOperationException(
           ". Unsupported type for pushClonedEntry: " + getClassName(entry.getValue()));
+    }
+  }
+
+  private static Roaring64NavigableMap copyOf(Roaring64NavigableMap source) {
+    if (source == null) {
+      return null;
+    }
+    Roaring64NavigableMap result =
+        new Roaring64NavigableMap(source.signedLongs, source.doCacheCardinalities, source.supplier);
+    for (Entry<Integer, BitmapDataProvider> entry : source.highToBitmap.entrySet()) {
+      source.copyEntry(entry, result);
+    }
+    return result;
+  }
+
+  private void copyEntry(Entry<Integer, BitmapDataProvider> entry, Roaring64NavigableMap result) {
+    if (entry.getValue() instanceof RoaringBitmap
+        || entry.getValue() instanceof MutableRoaringBitmap) {
+      pushClonedEntry(entry, result);
+    } else {
+      // These paths also accept custom providers, whose interface has no clone method.
+      BitmapDataProvider copy = newRoaringBitmap();
+      entry.getValue().forEach(copy::add);
+      result.pushBitmapForHigh(entry.getKey(), copy);
     }
   }
 
@@ -1135,10 +1159,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap and(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x2 == x1) {
-      return x1;
+      return copyOf(x1);
     }
+    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == null || x2 == null) {
       return result;
     }
@@ -1290,14 +1314,14 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap andNot(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2 || x1 == null || x1.getHighToBitmap() == null) {
-      return result;
+      return new Roaring64NavigableMap();
     }
     if (x2 == null || x2.getHighToBitmap() == null) {
-      return x1;
+      return copyOf(x1);
     }
 
+    Roaring64NavigableMap result = new Roaring64NavigableMap();
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
     while (x1Iterator.hasNext()) {
@@ -1323,7 +1347,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
               ".andNot(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
         }
       } else {
-        result.pushBitmapForHigh(high, lowBitmap1);
+        x1.copyEntry(e1, result);
       }
     }
     result.resetPerfHelpers();
