@@ -1,5 +1,7 @@
 package org.roaringbitmap;
 
+import java.util.NoSuchElementException;
+
 /**
  * Wraps a batch iterator for use as an IntIterator
  */
@@ -39,6 +41,9 @@ public class BatchIntIterator implements IntIterator {
 
   @Override
   public int next() {
+    if (i >= mark && !hasNext()) {
+      throw new NoSuchElementException();
+    }
     return buffer[i++];
   }
 
