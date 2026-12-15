@@ -633,6 +633,73 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
     this.size = size;
   }
 
+  /**
+   * Walks the headers of a serialized bitmap the way {@link #deserialize(ByteBuffer)} reads them.
+   *
+   * @param bbf the serialized bitmap, from its position to its limit; left unchanged
+   * @return the number of bytes {@link #deserialize(ByteBuffer)} would read, or 0 if the bytes
+   *     between the position and the limit do not hold a serialized bitmap
+   */
+  static int portableDeserializeSize(ByteBuffer bbf) {
+    final ByteBuffer buffer = bbf.slice().order(LITTLE_ENDIAN);
+    final long maxBytes = buffer.limit();
+    // a long, because with a limit near 2 GB one more container could overflow an int
+    long bytesTotal = 4;
+    if (bytesTotal > maxBytes) {
+      return 0;
+    }
+    final int cookie = buffer.getInt(0);
+    final boolean hasRun = (cookie & 0xFFFF) == SERIAL_COOKIE;
+    if (!hasRun && cookie != SERIAL_COOKIE_NO_RUNCONTAINER) {
+      return 0;
+    }
+    final int size;
+    if (hasRun) {
+      size = (cookie >>> 16) + 1;
+    } else {
+      bytesTotal += 4;
+      if (bytesTotal > maxBytes) {
+        return 0;
+      }
+      size = buffer.getInt(4);
+    }
+    if (size < 0 || size > (1 << 16)) {
+      return 0;
+    }
+    final int runFlagsOffset = (int) bytesTotal;
+    if (hasRun) {
+      bytesTotal += (size + 7) / 8;
+    }
+    final int keysAndCardinalitiesOffset = (int) bytesTotal;
+    bytesTotal += 4L * size;
+    if ((!hasRun) || (size >= NO_OFFSET_THRESHOLD)) {
+      // the offsets are skipped, as by the deserializer
+      bytesTotal += 4L * size;
+    }
+    if (bytesTotal > maxBytes) {
+      return 0;
+    }
+    for (int k = 0; k < size; ++k) {
+      if (hasRun && (buffer.get(runFlagsOffset + k / 8) & (1 << (k % 8))) != 0) {
+        if (bytesTotal + 2 > maxBytes) {
+          return 0;
+        }
+        final int nbrruns = buffer.getChar((int) bytesTotal);
+        bytesTotal += 2 + 4L * nbrruns;
+      } else {
+        final int cardinality = 1 + buffer.getChar(keysAndCardinalitiesOffset + 4 * k + 2);
+        bytesTotal +=
+            cardinality > ArrayContainer.DEFAULT_MAX_SIZE
+                ? BitmapContainer.MAX_CAPACITY / 8
+                : 2L * cardinality;
+      }
+      if (bytesTotal > maxBytes) {
+        return 0;
+      }
+    }
+    return (int) bytesTotal;
+  }
+
   @Override
   public boolean equals(Object o) {
     if (o instanceof RoaringArray) {
