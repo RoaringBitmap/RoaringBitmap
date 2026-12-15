@@ -20,7 +20,9 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
@@ -1016,39 +1018,79 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    */
   public void deserializePortable(DataInput in) throws IOException {
     long bucketCount = Long.reverseBytes(in.readLong());
-    if (bucketCount < 0 || bucketCount > LongUtils.MAX_UNSIGNED_INT) {
-      throw new IOException("Invalid portable serialization bucket count");
-    }
+    LongUtils.checkPortableBucketCount(bucketCount);
 
     HighLowContainer deserialized = new HighLowContainer();
     long previousHigh32 = -1;
     for (long bucket = 0; bucket < bucketCount; bucket++) {
       long high32 = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-      if (high32 <= previousHigh32) {
-        throw new IOException("Bucket keys must be strictly increasing");
-      }
+      LongUtils.checkPortableBucketKey(high32, previousHigh32);
       previousHigh32 = high32;
 
       RoaringBitmap lowBitmap = new RoaringBitmap();
       lowBitmap.deserialize(in);
-      ContainerPointer pointer = lowBitmap.getContainerPointer();
-      int previousKey = -1;
-      while (pointer.getContainer() != null) {
-        int key = pointer.key();
-        if (key <= previousKey) {
-          throw new IOException("Container keys must be strictly increasing");
-        }
-        previousKey = key;
-
-        Container container = pointer.getContainer();
-        if (!container.isEmpty()) {
-          long value = (high32 << 32) | ((long) key << 16);
-          deserialized.put(LongUtils.highPart(value), container);
-        }
-        pointer.advance();
-      }
+      putPortableBucket(deserialized, high32, lowBitmap);
     }
     highLowContainer = deserialized;
+  }
+
+  /**
+   * Deserializes this bitmap from the portable 64-bit format, reading from the buffer's position.
+   *
+   * <p>Bucket count and key order are checked; container contents are not. On success, the
+   * buffer's position is moved past the bitmap. If reading fails, the bitmap and the buffer's
+   * position are unchanged. The buffer's byte order does not matter, and is left unchanged.
+   *
+   * <p>When the bytes come from an untrusted source, call {@link #validate()} after
+   * deserialization.
+   *
+   * @param buffer the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is truncated or a checked header or key is invalid
+   */
+  public void deserializePortable(ByteBuffer buffer) throws IOException {
+    ByteBuffer in = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    HighLowContainer deserialized = new HighLowContainer();
+    try {
+      long bucketCount = in.getLong();
+      LongUtils.checkPortableBucketCount(bucketCount);
+
+      long previousHigh32 = -1;
+      for (long bucket = 0; bucket < bucketCount; bucket++) {
+        long high32 = Integer.toUnsignedLong(in.getInt());
+        LongUtils.checkPortableBucketKey(high32, previousHigh32);
+        previousHigh32 = high32;
+
+        int size = LongUtils.portableBucketSize(in);
+        RoaringBitmap lowBitmap = new RoaringBitmap();
+        lowBitmap.deserialize(in);
+        in.position(in.position() + size);
+        putPortableBucket(deserialized, high32, lowBitmap);
+      }
+    } catch (BufferUnderflowException e) {
+      throw LongUtils.truncatedPortableInput(e);
+    }
+    highLowContainer = deserialized;
+    buffer.position(buffer.position() + in.position());
+  }
+
+  private static void putPortableBucket(
+      HighLowContainer deserialized, long high32, RoaringBitmap lowBitmap) throws IOException {
+    ContainerPointer pointer = lowBitmap.getContainerPointer();
+    int previousKey = -1;
+    while (pointer.getContainer() != null) {
+      int key = pointer.key();
+      if (key <= previousKey) {
+        throw new IOException("Container keys must be strictly increasing");
+      }
+      previousKey = key;
+
+      Container container = pointer.getContainer();
+      if (!container.isEmpty()) {
+        long value = (high32 << 32) | ((long) key << 16);
+        deserialized.put(LongUtils.highPart(value), container);
+      }
+      pointer.advance();
+    }
   }
 
   /** Returns the portable serialized size in bytes. */
