@@ -791,6 +791,11 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(long[] bitmap, CharBuffer array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set.
+      Arrays.fill(bitmap, 0L);
+      return 0;
+    }
     int lastWordIndex = 0;
     int wordIndex = 0;
     long word = 0L;
@@ -826,6 +831,13 @@ public final class BufferUtil {
   public static int intersectArrayIntoBitmap(LongBuffer bitmap, CharBuffer array, int length) {
     if (isBackedBySimpleArray(bitmap)) {
       return intersectArrayIntoBitmap(bitmap.array(), array, length);
+    }
+    if (length == 0) {
+      // An empty array leaves no bits set.
+      for (int i = 0; i < bitmap.limit(); i++) {
+        bitmap.put(i, 0L);
+      }
+      return 0;
     }
     int lastWordIndex = 0;
     int wordIndex = 0;

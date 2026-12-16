@@ -728,6 +728,10 @@ public final class MappeableArrayContainer extends MappeableContainer implements
 
   @Override
   public MappeableContainer iand(final MappeableRunContainer value2) {
+    if (value2.numberOfRuns() == 0) {
+      cardinality = 0;
+      return this;
+    }
     PeekableCharIterator it = value2.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {
@@ -786,6 +790,9 @@ public final class MappeableArrayContainer extends MappeableContainer implements
 
   @Override
   public MappeableContainer iandNot(final MappeableRunContainer value2) {
+    if (value2.numberOfRuns() == 0) {
+      return this;
+    }
     PeekableCharIterator it = value2.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {

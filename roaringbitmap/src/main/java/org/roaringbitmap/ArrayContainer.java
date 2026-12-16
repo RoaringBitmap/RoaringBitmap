@@ -564,6 +564,10 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public Container iand(RunContainer x) {
+    if (x.numberOfRuns() == 0) {
+      cardinality = 0;
+      return this;
+    }
     PeekableCharIterator it = x.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {
@@ -604,6 +608,9 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public Container iandNot(RunContainer x) {
+    if (x.numberOfRuns() == 0) {
+      return this;
+    }
     PeekableCharIterator it = x.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {
