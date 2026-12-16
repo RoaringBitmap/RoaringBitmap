@@ -1531,6 +1531,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".repairAfterLazy is not supported for " + lowBitmap.getClass());
       }
     }
+    // naivelazyor changed bucket cardinalities and left the prefix cache in place.
+    if (doCacheCardinalities && !highToBitmap.isEmpty()) {
+      invalidateAboveHigh(highToBitmap.firstKey());
+    }
   }
 
   /**

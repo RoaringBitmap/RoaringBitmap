@@ -1883,6 +1883,28 @@ public class TestRoaring64NavigableMap {
     assertEquals(map2, map1);
   }
 
+  // The prefix cache was warmed. Lazy or must not keep that cardinality.
+  @Test
+  public void repairAfterLazyRefreshesPrefixCardinality() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap();
+    left.addLong(1L);
+    left.addLong(1L << 32);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap();
+    right.addLong(2L);
+    right.addLong(2L << 32);
+
+    left.naivelazyor(right);
+    left.repairAfterLazy();
+
+    assertEquals(4L, left.getLongCardinality());
+    assertEquals(1L, left.select(0));
+    assertEquals(2L, left.select(1));
+    assertEquals(1L << 32, left.select(2));
+    assertEquals(2L << 32, left.select(3));
+  }
+
   // https://github.com/RoaringBitmap/RoaringBitmap/issues/528
   @Test
   public void testAnd_ImplicitRoaringBitmap() {
