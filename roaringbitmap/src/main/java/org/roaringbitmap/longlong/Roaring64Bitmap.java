@@ -1488,6 +1488,10 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
               return;
             }
           }
+        } else {
+          // the current leaf is the last one, and it is on the wrong side of the bound
+          charIterator = null;
+          return;
         }
       }
 

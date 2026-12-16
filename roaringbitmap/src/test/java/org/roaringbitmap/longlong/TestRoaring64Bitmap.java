@@ -2172,6 +2172,33 @@ public class TestRoaring64Bitmap {
   }
 
   @Test
+  public void testAdvancePastTheLastLeaf() {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(1L);
+    PeekableLongIterator it = bitmap.getLongIterator();
+    it.advanceIfNeeded(1L << 32);
+    assertFalse(it.hasNext());
+
+    bitmap = Roaring64Bitmap.bitmapOf(1L, 1L << 32);
+    it = bitmap.getLongIterator();
+    it.advanceIfNeeded(1L << 32);
+    assertEquals(1L << 32, it.peekNext());
+    it.advanceIfNeeded(2L << 32);
+    assertFalse(it.hasNext());
+
+    bitmap = Roaring64Bitmap.bitmapOf(1L << 32);
+    it = bitmap.getReverseLongIterator();
+    it.advanceIfNeeded(1L);
+    assertFalse(it.hasNext());
+
+    bitmap = Roaring64Bitmap.bitmapOf(1L << 32, 2L << 32);
+    it = bitmap.getReverseLongIterator();
+    it.advanceIfNeeded(1L << 32);
+    assertEquals(1L << 32, it.peekNext());
+    it.advanceIfNeeded(1L);
+    assertFalse(it.hasNext());
+  }
+
+  @Test
   public void testSkipsDenseReverse() {
     Roaring64Bitmap bitmap = new Roaring64Bitmap();
     int n = 100000;
