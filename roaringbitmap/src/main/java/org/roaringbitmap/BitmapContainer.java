@@ -1522,7 +1522,8 @@ public final class BitmapContainer extends Container implements Cloneable {
       if (bufferWordStart >= bufferEndPos) {
         return;
       }
-      if (bufferEndPos < bufferWordEnd) {
+      // bufferWordEnd wraps when this word ends at 2^31.
+      if (Integer.compareUnsigned(bufferEndPos, bufferWordEnd) < 0) {
         // we end on this word
 
         // some special cases for efficiency
