@@ -1029,7 +1029,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int prevOnesInRange = cardinalityInRange(begin, end);
     BufferUtil.resetBitmapRange(bitmap, begin, end);
     updateCardinality(prevOnesInRange, 0);
-    if (getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+    if (getCardinality() <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
       return toArrayContainer();
     }
     return this;
@@ -1561,7 +1561,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int prevOnesInRange = answer.cardinalityInRange(begin, end);
     BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
     answer.updateCardinality(prevOnesInRange, 0);
-    if (answer.getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+    if (answer.getCardinality() <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
       return answer.toArrayContainer();
     }
     return answer;
