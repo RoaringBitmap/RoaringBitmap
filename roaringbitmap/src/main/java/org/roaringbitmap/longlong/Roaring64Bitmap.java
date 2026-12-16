@@ -293,59 +293,49 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       rrc.acceptAllAbsent(0, length);
       return; // nothing else to do
     }
-    final long end = start + length;
-    final long endHigh = LongUtils.rightShiftHighPart(end);
-    long filledUntil = start;
+    // Positions are unsigned and the exclusive end may wrap to 0, so compare offsets from start.
+    long filledUntil = 0;
 
-    LeafNode node = leafIterator.next();
-    long high = node.getKey();
-    while (high <= endHigh) {
-      // fill missing values until start of container
-      long containerStart = LongUtils.toLong(high, (char) 0);
-      // Positions are unsigned and may cross Long.MAX_VALUE.
-      if (Long.compareUnsigned(filledUntil, containerStart) < 0) {
-        rrc.acceptAllAbsent((int) (filledUntil - start), (int) (containerStart - start));
-        filledUntil = containerStart;
-      }
-      // Inspect Container
-      long containerIdx = node.getContainerIdx();
-      Container container = highLowContainer.getContainer(containerIdx);
-      long containerEnd = LongUtils.toLong(high, Character.MAX_VALUE) + 1;
-      int containerRangeStartOffset = (int) (filledUntil - start);
-
+    while (leafIterator.hasNext()) {
+      LeafNode node = leafIterator.next();
+      long containerStart = LongUtils.toLong(node.getKey(), (char) 0);
+      // negative, and above -2^16, when the range starts within the container
+      long containerOffset = containerStart - start;
       boolean startInContainer = Long.compareUnsigned(containerStart, start) < 0;
-      boolean endInContainer = Long.compareUnsigned(end, containerEnd) < 0;
+      if (!startInContainer) {
+        if (Long.compareUnsigned(containerOffset, length) >= 0) {
+          break; // this container is beyond the end
+        }
+        // fill missing values until start of container
+        if (filledUntil < containerOffset) {
+          rrc.acceptAllAbsent((int) filledUntil, (int) containerOffset);
+        }
+      }
+      long containerEndOffset = containerOffset + BitmapContainer.MAX_CAPACITY;
+      boolean endInContainer = length < containerEndOffset;
 
+      // Inspect Container
+      Container container = highLowContainer.getContainer(node.getContainerIdx());
       if (startInContainer && endInContainer) {
         // Only part of the container is in range
-        char containerRangeStart = LongUtils.lowPart(start);
-        char containerRangeEnd = LongUtils.lowPart(end);
-        container.forAllInRange(LongUtils.lowPart(start), LongUtils.lowPart(end), rrc);
-        filledUntil += containerRangeEnd - containerRangeStart;
+        container.forAllInRange(LongUtils.lowPart(start), LongUtils.lowPart(start + length), rrc);
       } else if (startInContainer) { //  && !endInContainer
         // range begins within the container
-        char containerRangeStart = LongUtils.lowPart(start);
-        container.forAllFrom(containerRangeStart, rrc);
-        filledUntil += BitmapContainer.MAX_CAPACITY - containerRangeStart;
+        container.forAllFrom(LongUtils.lowPart(start), rrc);
       } else if (endInContainer) { // && !startInContainer
         // range end within the container
-        char containerRangeEnd = LongUtils.lowPart(end);
-        container.forAllUntil(containerRangeStartOffset, containerRangeEnd, rrc);
-        filledUntil += containerRangeEnd;
+        container.forAllUntil((int) containerOffset, LongUtils.lowPart(start + length), rrc);
       } else {
-        container.forAll(containerRangeStartOffset, rrc);
-        filledUntil += BitmapContainer.MAX_CAPACITY;
+        container.forAll((int) containerOffset, rrc);
       }
-      if (leafIterator.hasNext()) {
-        node = leafIterator.next();
-        high = node.getKey();
-      } else {
-        break;
+      if (endInContainer) {
+        return;
       }
+      filledUntil = containerEndOffset;
     }
     // next container (if any) is beyond the end, but there may be missing values in between
-    if (Long.compareUnsigned(filledUntil, end) < 0) {
-      rrc.acceptAllAbsent((int) (filledUntil - start), length);
+    if (filledUntil < length) {
+      rrc.acceptAllAbsent((int) filledUntil, length);
     }
   }
 
