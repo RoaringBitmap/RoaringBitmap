@@ -303,16 +303,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
   }
 
-  private int minHigh(int x, int y) {
-    int compareResult = compare(x, y);
-    if (compareResult < 0) {
-      // x is smaller than y
-      return x;
-    } else {
-      return y;
-    }
-  }
-
   private void pushBitmapForHigh(int high, BitmapDataProvider bitmap) {
     // TODO .size is too slow
     // int nbHighBefore = highToBitmap.headMap(high).size();
@@ -867,8 +857,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       // x2 may order highs differently, so the first entry is not always the lowest.
-      firstHighNotValid = minHigh(firstHighNotValid, high);
-      allValid = false;
+      invalidateAboveHigh(high);
     }
   }
 
@@ -1014,8 +1003,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       // x2 may order highs differently, so the first entry is not always the lowest.
-      firstHighNotValid = minHigh(firstHighNotValid, high);
-      allValid = false;
+      invalidateAboveHigh(high);
     }
   }
 
@@ -1109,8 +1097,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }
@@ -1264,8 +1251,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }

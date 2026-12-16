@@ -38,12 +38,14 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 
 public class TestRoaring64NavigableMap {
 
@@ -1211,6 +1213,96 @@ public class TestRoaring64NavigableMap {
     assertEquals(2L, left.getLongCardinality());
     assertEquals(123L, left.select(0));
     assertEquals(1L << 32, left.select(1));
+  }
+
+  // Emptied buckets are dropped while the cache is partially rebuilt. The keys cached after them
+  // must not be found by the next query.
+  @Test
+  public void rankAfterXorEmptiesBuckets() {
+    for (long first = 0; first < 12; first++) {
+      for (long second = 0; second < 12; second++) {
+        Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+        Roaring64NavigableMap right = new Roaring64NavigableMap(true);
+        for (long high = 0; high < 12; high++) {
+          left.addLong(high << 32);
+          if (high < 6) {
+            right.addLong(high << 32);
+          }
+        }
+        assertEquals(12L, left.getLongCardinality());
+
+        left.xor(right);
+
+        // only the buckets from 6 to 11 remain
+        assertEquals(Math.max(0, first - 5), left.rankLong(first << 32));
+        assertEquals(Math.max(0, second - 5), left.rankLong(second << 32));
+      }
+    }
+  }
+
+  @Test
+  public void rankAfterInPlaceOperationsMatchesReference() {
+    Random random = new Random(941);
+    for (int iteration = 0; iteration < 2000; iteration++) {
+      boolean signed = random.nextBoolean();
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      TreeSet<Long> expected = signed ? new TreeSet<>() : new TreeSet<>(Long::compareUnsigned);
+      for (int i = 0; i < 16; i++) {
+        long value = randomValueInFewBuckets(random);
+        map.addLong(value);
+        expected.add(value);
+      }
+      for (int step = 0; step < 6; step++) {
+        // the other map may order its buckets differently
+        Roaring64NavigableMap other = new Roaring64NavigableMap(random.nextBoolean());
+        Set<Long> otherValues = new HashSet<>();
+        for (int i = random.nextInt(16); i > 0; i--) {
+          long value = randomValueInFewBuckets(random);
+          other.addLong(value);
+          otherValues.add(value);
+        }
+        switch (random.nextInt(4)) {
+          case 0:
+            map.or(other);
+            expected.addAll(otherValues);
+            break;
+          case 1:
+            map.xor(other);
+            for (Long value : otherValues) {
+              if (!expected.remove(value)) {
+                expected.add(value);
+              }
+            }
+            break;
+          case 2:
+            map.andNot(other);
+            expected.removeAll(otherValues);
+            break;
+          default:
+            // keep most values, so that the map does not become empty
+            for (Long value : expected) {
+              if (random.nextInt(4) != 0) {
+                other.addLong(value);
+                otherValues.add(value);
+              }
+            }
+            map.and(other);
+            expected.retainAll(otherValues);
+        }
+        // each query may rebuild only a part of the cache
+        for (int query = 0; query < 3; query++) {
+          long value = randomValueInFewBuckets(random);
+          assertEquals(expected.headSet(value, true).size(), map.rankLong(value));
+        }
+        if (random.nextBoolean()) {
+          assertEquals(expected.size(), map.getLongCardinality());
+        }
+      }
+    }
+  }
+
+  private static long randomValueInFewBuckets(Random random) {
+    return ((long) (random.nextInt(12) - 6) << 32) | random.nextInt(2);
   }
 
   @Test
