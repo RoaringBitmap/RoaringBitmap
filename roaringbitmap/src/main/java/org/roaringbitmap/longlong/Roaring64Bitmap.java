@@ -1120,13 +1120,12 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * Unlike RoaringBitmap, there is no specification for now: it may change from one java version to
    * another, and from one RoaringBitmap version to another.
    *
-   * The current bitmap is overwritten.
+   * The current bitmap is overwritten. If reading fails, this bitmap is left unchanged.
    *
    * @param in the DataInput stream
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(DataInput in) throws IOException {
-    this.clear();
     highLowContainer.deserialize(in);
     removeEmpty();
   }
@@ -1137,13 +1136,12 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * Unlike RoaringBitmap, there is no specification for now: it may change from one java version to
    * another, and from one RoaringBitmap version to another.
    *
-   * The current bitmap is overwritten.
+   * The current bitmap is overwritten. If reading fails, this bitmap is left unchanged.
    *
    * @param in the ByteBuffer stream
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(ByteBuffer in) throws IOException {
-    this.clear();
     highLowContainer.deserialize(in);
     removeEmpty();
   }

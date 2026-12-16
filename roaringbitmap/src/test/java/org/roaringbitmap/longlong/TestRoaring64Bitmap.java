@@ -180,6 +180,53 @@ public class TestRoaring64Bitmap {
     Assertions.assertEquals(select2, deserBBOne.select(2));
   }
 
+  // A short input used to install the ART and leave the container list empty.
+  @Test
+  public void truncatedDeserializeLeavesTheBitmapUntouched() throws IOException {
+    Roaring64Bitmap source = new Roaring64Bitmap();
+    source.addLong(1);
+    source.addLong(1L << 32);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    source.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+
+    boolean failed = false;
+    for (int len = 0; len < bytes.length; len++) {
+      Roaring64Bitmap bitmap = new Roaring64Bitmap();
+      bitmap.addLong(42);
+      try {
+        bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes, 0, len)));
+      } catch (Exception e) {
+        failed = true;
+        assertTrue(bitmap.validate());
+        assertEquals(1, bitmap.getLongCardinality());
+        assertTrue(bitmap.contains(42));
+      }
+    }
+    assertTrue(failed);
+
+    failed = false;
+    for (int len = 0; len < bytes.length; len++) {
+      Roaring64Bitmap bitmap = new Roaring64Bitmap();
+      bitmap.addLong(42);
+      ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, len).order(ByteOrder.LITTLE_ENDIAN);
+      try {
+        bitmap.deserialize(buffer);
+      } catch (Exception e) {
+        failed = true;
+        assertTrue(bitmap.validate());
+        assertEquals(1, bitmap.getLongCardinality());
+        assertTrue(bitmap.contains(42));
+      }
+    }
+    assertTrue(failed);
+
+    Roaring64Bitmap replaced = new Roaring64Bitmap();
+    replaced.addLong(42);
+    replaced.deserialize(new DataInputStream(new ByteArrayInputStream(bytes)));
+    assertEquals(source, replaced);
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
