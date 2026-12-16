@@ -246,26 +246,27 @@ public class HighLowContainer {
   }
 
   /**
-   * deserialize from the input ByteBuffer in little endian
+   * deserialize from the input ByteBuffer in little endian, whatever its byte order. On success, its
+   * position is moved past the bytes read.
    * @param buffer the ByteBuffer
    * @throws IOException indicate exception happened
    */
   public void deserialize(ByteBuffer buffer) throws IOException {
+    ByteBuffer littleEndian = buffer.slice().order(LITTLE_ENDIAN);
+    deserializeFrom(littleEndian);
+    buffer.position(buffer.position() + littleEndian.position());
+  }
+
+  private void deserializeFrom(ByteBuffer buffer) throws IOException {
     ByteBuffer byteBuffer =
         buffer.order() == LITTLE_ENDIAN ? buffer : buffer.slice().order(LITTLE_ENDIAN);
     clear();
     byte emptyTag = byteBuffer.get();
     if (emptyTag == EMPTY_TAG) {
-      if (byteBuffer != buffer) {
-        buffer.position(buffer.position() + byteBuffer.position());
-      }
       return;
     }
     art.deserializeArt(byteBuffer);
     containers.deserialize(byteBuffer);
-    if (byteBuffer != buffer) {
-      buffer.position(buffer.position() + byteBuffer.position());
-    }
   }
 
   /**
