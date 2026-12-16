@@ -87,6 +87,23 @@ public class TestFastAggregation {
     assertFalse(bResult.contains(3));
   }
 
+  // Words past the container must not become part of the intersection.
+  @Test
+  public void workShyAndIgnoresSpareBufferWords() {
+    RoaringBitmap left = new RoaringBitmap();
+    RoaringBitmap right = new RoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      left.add(i);
+      right.add(i);
+    }
+    long[] buffer = new long[1025];
+    RoaringBitmap result = FastAggregation.workShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = FastAggregation.workAndMemoryShyAnd(buffer, left, right);
+    assertEquals(left, result);
+  }
+
   @Test
   public void testAndWithIterator() {
     final RoaringBitmap b1 = RoaringBitmap.bitmapOf(1, 2);

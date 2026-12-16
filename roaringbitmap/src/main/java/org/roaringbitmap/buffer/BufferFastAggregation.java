@@ -462,6 +462,13 @@ public final class BufferFastAggregation {
     return answer;
   }
 
+  // A bitmap container is 1024 words. Spare words are not part of it.
+  private static LongBuffer exactBitmapBuffer(long[] buffer) {
+    long[] exact = buffer.length == 1024 ? buffer : new long[1024];
+    Arrays.fill(exact, -1L);
+    return LongBuffer.wrap(exact);
+  }
+
   /**
    * Computes the intersection by first intersecting the keys, avoids
    * materialising containers.
@@ -495,8 +502,7 @@ public final class BufferFastAggregation {
         new MutableRoaringArray(keys, new MappeableContainer[numContainers], 0);
     for (int i = 0; i < numContainers; ++i) {
       MappeableContainer[] slice = containers[i];
-      Arrays.fill(words, -1L);
-      MappeableContainer tmp = new MappeableBitmapContainer(LongBuffer.wrap(words), -1);
+      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
       for (MappeableContainer container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -573,8 +579,7 @@ public final class BufferFastAggregation {
     outer:
     for (int i = 0; i < numContainers; ++i) {
       MappeableContainer[] slice = containers[i];
-      Arrays.fill(words, -1L);
-      MappeableContainer tmp = new MappeableBitmapContainer(LongBuffer.wrap(words), -1);
+      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
       for (MappeableContainer container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -692,8 +697,7 @@ public final class BufferFastAggregation {
     outer:
     for (int i = 0; i < numContainers; ++i) {
       char MatchingKey = keys[i];
-      Arrays.fill(words, -1L);
-      MappeableContainer tmp = new MappeableBitmapContainer(LongBuffer.wrap(words), -1);
+      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
       for (ImmutableRoaringBitmap bitmap : bitmaps) {
         int idx = bitmap.highLowContainer.getIndex(MatchingKey);
         MappeableContainer container = bitmap.highLowContainer.getContainerAtIndex(idx);

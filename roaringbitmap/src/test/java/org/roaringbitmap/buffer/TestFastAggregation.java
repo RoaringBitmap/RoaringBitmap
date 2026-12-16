@@ -58,6 +58,26 @@ public class TestFastAggregation {
     assertEquals(new MutableRoaringBitmap(), BufferFastAggregation.naive_and(data4));
   }
 
+  // Words past the container must not become part of the intersection.
+  @Test
+  public void workShyAndIgnoresSpareBufferWords() {
+    MutableRoaringBitmap left = new MutableRoaringBitmap();
+    MutableRoaringBitmap right = new MutableRoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      left.add(i);
+      right.add(i);
+    }
+    long[] buffer = new long[1025];
+    MutableRoaringBitmap result = BufferFastAggregation.workShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = BufferFastAggregation.workAndMemoryShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = BufferFastAggregation.workShyAnd(buffer, Arrays.asList(left, right).iterator());
+    assertEquals(left, result);
+  }
+
   @Test
   public void testPriorityQueueOr() {
     int[] array1 = {1232, 3324, 123, 43243, 1322, 7897, 8767};
