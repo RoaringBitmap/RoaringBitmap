@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Spliterator;
 import java.util.stream.Collectors;
 
 public class TestStreams {
@@ -105,5 +106,32 @@ public class TestStreams {
     assertEquals(ImmutableList.of(3, 2, 1), reverseIntIteratorCopy);
     assertEquals(bitmap.last(), bitmap.reverseStream().max().getAsInt());
     assertEquals(bitmap.last(), bitmap.stream().max().getAsInt());
+  }
+
+  // getCardinality() is a 32-bit cast. 2^32 becomes 0, and 2^31 becomes negative.
+  @Test
+  public void streamSizeUsesFullCardinality() {
+    RoaringBitmap full = new RoaringBitmap();
+    full.add(0L, 1L << 32);
+    assertEquals(1L << 32, full.stream().count());
+    assertEquals(1L << 32, full.reverseStream().count());
+    assertEquals(1L << 32, full.stream().spliterator().getExactSizeIfKnown());
+
+    RoaringBitmap pastMaxInt = new RoaringBitmap();
+    pastMaxInt.add(0L, 1L << 31);
+    assertEquals(1L << 31, pastMaxInt.stream().count());
+    assertEquals(1L << 31, pastMaxInt.reverseStream().count());
+  }
+
+  // Iteration is unsigned. SORTED would make sorted() leave that order unchanged.
+  @Test
+  public void streamIsUnsignedAndNotNaturallySorted() {
+    RoaringBitmap bitmap = RoaringBitmap.bitmapOf(1, -1);
+    assertEquals(0, bitmap.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(1, bitmap.stream().toArray()[0]);
+    assertEquals(-1, bitmap.stream().toArray()[1]);
+    int[] sorted = bitmap.stream().sorted().toArray();
+    assertEquals(-1, sorted[0]);
+    assertEquals(1, sorted[1]);
   }
 }

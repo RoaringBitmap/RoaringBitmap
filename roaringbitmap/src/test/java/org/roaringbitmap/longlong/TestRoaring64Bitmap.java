@@ -551,6 +551,17 @@ public class TestRoaring64Bitmap {
     assertArrayEquals(new long[] {123, 124, 12123, 9999999, Long.MAX_VALUE}, arrayFromStream);
   }
 
+  // Unsigned order is not signed natural order, so the stream must not claim SORTED.
+  @Test
+  public void testStream_isUnsignedAndNotNaturallySorted() {
+    Roaring64Bitmap map = newDefaultCtor();
+    map.addLong(1);
+    map.addLong(-1);
+    assertEquals(0, map.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {1L, -1L}, map.stream().toArray());
+    assertArrayEquals(new long[] {-1L, 1L}, map.stream().sorted().toArray());
+  }
+
   @Test
   public void testReverseStream_matchesReverseIterator() {
     Roaring64Bitmap map = newDefaultCtor();

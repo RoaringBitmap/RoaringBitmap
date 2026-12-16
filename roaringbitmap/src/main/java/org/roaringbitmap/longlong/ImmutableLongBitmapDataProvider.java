@@ -72,11 +72,10 @@ public interface ImmutableLongBitmapDataProvider {
   LongIterator getReverseLongIterator();
 
   /**
-   * @return an Ordered, Distinct, Sorted and Sized IntStream in ascending order
+   * @return an Ordered, Distinct and Sized LongStream in unsigned ascending order
    */
   default LongStream stream() {
-    int characteristics =
-        Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SORTED | Spliterator.SIZED;
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
     Spliterator.OfLong x =
         Spliterators.spliterator(
             new RoaringOfLong(getLongIterator()), getLongCardinality(), characteristics);
