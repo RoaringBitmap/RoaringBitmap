@@ -1946,15 +1946,15 @@ final class ReverseBitmapContainerCharIterator implements PeekableCharIterator {
     if (maxval < (position + 1) * 64) {
       if (maxval < position * 64) {
         position = maxval / 64;
+        word = bitmap[position];
       }
-      long currentWord = bitmap[position];
-      currentWord &= ~0L >>> (63 - (maxval & 63));
-      while (currentWord == 0 && position > 0) {
+      // Mask the current word. Reloading it would restore bits next() already cleared.
+      word &= ~0L >>> (63 - (maxval & 63));
+      while (word == 0 && position > 0) {
         position--;
-        currentWord = bitmap[position];
+        word = bitmap[position];
       }
-      word = currentWord;
-      if (currentWord == 0) {
+      if (word == 0) {
         // no value at or below maxval in this container
         position = -1;
       }
