@@ -5,6 +5,7 @@ package org.roaringbitmap.longlong;
 
 import org.roaringbitmap.BitmapDataProvider;
 import org.roaringbitmap.BitmapDataProviderSupplier;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.IntConsumer;
 import org.roaringbitmap.IntIterator;
 import org.roaringbitmap.RoaringBitmap;
@@ -1966,7 +1967,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   @Override
   public int hashCode() {
-    return highToBitmap.hashCode();
+    // a sum, because equal bitmaps may order their keys differently (signed or unsigned)
+    int hashCode = 0;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      hashCode += ContainerHash.hashEntry(entry.getKey(), entry.getValue().hashCode());
+    }
+    return hashCode;
   }
 
   @Override

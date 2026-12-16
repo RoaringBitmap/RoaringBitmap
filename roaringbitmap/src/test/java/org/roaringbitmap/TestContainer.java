@@ -1456,6 +1456,18 @@ public class TestContainer {
     assertTrue(bitmaps.size() > 890);
   }
 
+  @Test
+  public void hashCodeSeesEveryValueAlone() {
+    // the 65536 singletons: we expect about half a collision with a random function
+    Set<Integer> hashes = new HashSet<>();
+    for (int i = 0; i < 65_536; i++) {
+      int hash = new ArrayContainer(new char[] {(char) i}).hashCode();
+      assertEquals(hash, new RunContainer(new char[] {(char) i, 0}, 1).hashCode());
+      hashes.add(hash);
+    }
+    assertTrue(hashes.size() > 65_525);
+  }
+
   private static List<BitSet> hashCodeTestSets() {
     Random random = new Random(1234);
     BitSet allButOne = ranges(0, 65_536);

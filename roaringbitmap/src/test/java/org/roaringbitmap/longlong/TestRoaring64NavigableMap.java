@@ -38,6 +38,7 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableMap;
@@ -280,6 +281,29 @@ public class TestRoaring64NavigableMap {
     byRange.addRange(base, base + 100);
     assertEquals(byValues, byRange);
     assertEquals(byValues.hashCode(), byRange.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDoesNotDependOnTheOrderOfTheKeys() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (long value : new long[] {-1L, 0L, 1L << 40, Long.MIN_VALUE}) {
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    assertEquals(signed, unsigned);
+    assertEquals(signed.hashCode(), unsigned.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDependsOnTheHighBits() {
+    Set<Integer> hashes = new HashSet<>();
+    for (long high = 0; high < 100; high++) {
+      for (long low = 0; low < 100; low++) {
+        hashes.add(Roaring64NavigableMap.bitmapOf((high << 32) | low).hashCode());
+      }
+    }
+    assertTrue(hashes.size() > 9_995);
   }
 
   @Test

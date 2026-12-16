@@ -3254,6 +3254,20 @@ public class TestRoaringBitmap {
   }
 
   @Test
+  public void testHashDependsOnTheKeys() {
+    // the same two containers at different keys
+    Set<Integer> hashes = new HashSet<>();
+    int count = 0;
+    for (int i = 0; i < 100; i++) {
+      for (int j = i + 1; j < 100; j++) {
+        hashes.add(RoaringBitmap.bitmapOf(i << 16, j << 16).hashCode());
+        count++;
+      }
+    }
+    assertTrue(hashes.size() > count - 5);
+  }
+
+  @Test
   public void testHighBits() {
     for (int offset = 1 << 14; offset < 1 << 18; offset *= 2) {
       RoaringBitmap rb = new RoaringBitmap();

@@ -14,6 +14,7 @@ import org.roaringbitmap.BitmapContainer;
 import org.roaringbitmap.CharIterator;
 import org.roaringbitmap.Container;
 import org.roaringbitmap.ContainerBatchIterator;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.IntConsumer;
 import org.roaringbitmap.PeekableCharIterator;
 import org.roaringbitmap.Util;
@@ -573,13 +574,10 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   public int hashCode() {
-    // the same as for an array or run container holding these values (see Util.hashWord)
-    int hash = 0;
-    int len = this.bitmap.limit();
-    for (int k = 0; k < len; ++k) {
-      hash += Util.hashWord(k, this.bitmap.get(k));
+    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
+      return ContainerHash.hashBitmap(bitmap.array());
     }
-    return hash;
+    return ContainerHash.hashBitmap(bitmap);
   }
 
   @Override

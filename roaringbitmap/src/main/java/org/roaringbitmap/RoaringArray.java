@@ -763,7 +763,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
   public int hashCode() {
     int hashvalue = 0;
     for (int k = 0; k < this.size; ++k) {
-      hashvalue = 31 * hashvalue + keys[k] * 0xF0F0F0 + values[k].hashCode();
+      hashvalue = 31 * hashvalue + ContainerHash.hashEntry(keys[k], values[k].hashCode());
     }
     return hashvalue;
   }

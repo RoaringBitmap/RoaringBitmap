@@ -1255,13 +1255,6 @@ public class TestRoaringBitmap {
     assertTrue(set.contains(mapped(byRanges)));
   }
 
-  private static ImmutableRoaringBitmap mapped(MutableRoaringBitmap bitmap) {
-    ByteBuffer buffer = ByteBuffer.allocate(bitmap.serializedSizeInBytes());
-    bitmap.serialize(buffer);
-    buffer.flip();
-    return new ImmutableRoaringBitmap(buffer);
-  }
-
   @Test
   public void sparseAndNot() {
     final MutableRoaringBitmap rr1 = new MutableRoaringBitmap();
