@@ -2543,6 +2543,42 @@ public class TestRoaring64Bitmap {
   }
 
   @Test
+  public void testRangeAcrossLongMaxValue() {
+    List<Long> fromAdapter = new ArrayList<>();
+    new LongConsumerRelativeRangeAdapter(Long.MAX_VALUE - 1, fromAdapter::add)
+        .acceptAllPresent(0, 3);
+    assertEquals(
+        Arrays.asList(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MIN_VALUE), fromAdapter);
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MAX_VALUE);
+    ValidationRangeConsumer beforeMax =
+        ValidationRangeConsumer.validateContinuous(1, ValidationRangeConsumer.Value.ABSENT);
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 1, beforeMax);
+    assertEquals(1, beforeMax.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MIN_VALUE);
+    ValidationRangeConsumer across =
+        ValidationRangeConsumer.validate(
+            new ValidationRangeConsumer.Value[] {ABSENT, ABSENT, PRESENT});
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 3, across);
+    assertEquals(3, across.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    for (int i = 0; i < 20; i++) {
+      bitmap.addLong(Long.MAX_VALUE - 10 + i);
+    }
+    bitmap.runOptimize();
+    List<Long> found = new ArrayList<>();
+    bitmap.forEachInRange(Long.MAX_VALUE - 10, 20, found::add);
+    assertEquals(20, found.size());
+    for (int i = 0; i < 20; i++) {
+      assertEquals(Long.MAX_VALUE - 10 + i, found.get(i).longValue());
+    }
+  }
+
+  @Test
   public void testForAllInRangeDense() {
     Roaring64Bitmap bitmap = new Roaring64Bitmap();
     ValidationRangeConsumer.Value[] expected = new ValidationRangeConsumer.Value[100000];

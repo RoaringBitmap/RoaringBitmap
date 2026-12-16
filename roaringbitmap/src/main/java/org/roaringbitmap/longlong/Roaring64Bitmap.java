@@ -302,7 +302,8 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
     while (high <= endHigh) {
       // fill missing values until start of container
       long containerStart = LongUtils.toLong(high, (char) 0);
-      if (filledUntil < containerStart) {
+      // Positions are unsigned and may cross Long.MAX_VALUE.
+      if (Long.compareUnsigned(filledUntil, containerStart) < 0) {
         rrc.acceptAllAbsent((int) (filledUntil - start), (int) (containerStart - start));
         filledUntil = containerStart;
       }
@@ -312,8 +313,8 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       long containerEnd = LongUtils.toLong(high, Character.MAX_VALUE) + 1;
       int containerRangeStartOffset = (int) (filledUntil - start);
 
-      boolean startInContainer = containerStart < start;
-      boolean endInContainer = end < containerEnd;
+      boolean startInContainer = Long.compareUnsigned(containerStart, start) < 0;
+      boolean endInContainer = Long.compareUnsigned(end, containerEnd) < 0;
 
       if (startInContainer && endInContainer) {
         // Only part of the container is in range
@@ -343,7 +344,7 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       }
     }
     // next container (if any) is beyond the end, but there may be missing values in between
-    if (filledUntil < end) {
+    if (Long.compareUnsigned(filledUntil, end) < 0) {
       rrc.acceptAllAbsent((int) (filledUntil - start), length);
     }
   }

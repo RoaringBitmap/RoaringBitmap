@@ -26,8 +26,12 @@ public class LongConsumerRelativeRangeAdapter implements RelativeRangeConsumer {
 
   @Override
   public void acceptAllPresent(int relativeFrom, int relativeTo) {
-    for (long pos = start + relativeFrom; pos < start + relativeTo; pos++) {
+    // Walk by length so an exclusive end past Long.MAX_VALUE is not dropped.
+    long pos = start + relativeFrom;
+    int count = relativeTo - relativeFrom;
+    for (int i = 0; i < count; i++) {
       absolutePositionConsumer.accept(pos);
+      pos++;
     }
   }
 
