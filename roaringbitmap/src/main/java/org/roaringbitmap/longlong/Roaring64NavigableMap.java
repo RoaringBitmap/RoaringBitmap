@@ -560,7 +560,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (lastBitmap == null) {
       // There is no value with same high: the rank is a sum of cardinalities
       for (Entry<Integer, BitmapDataProvider> bitmap : highToBitmap.entrySet()) {
-        if (bitmap.getKey().intValue() > high) {
+        // compare follows the map order, signed or unsigned
+        if (compare(bitmap.getKey(), high) > 0) {
           break;
         } else {
           result += bitmap.getValue().getLongCardinality();
