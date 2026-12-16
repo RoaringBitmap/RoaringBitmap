@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +118,23 @@ public class R64NavigableBSITest {
               Assertions.assertTrue(bsiValue.getRight());
               Assertions.assertEquals((long) bsiValue.getKey(), x);
             });
+  }
+
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    Roaring64NavigableMapSliceIndex index = new Roaring64NavigableMapSliceIndex();
+    index.setValue(0L, 4L);
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 1L), Pair.newPair(2L, 8L)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(8L, index.getValue(2L).getKey());
+    Assertions.assertEquals(4L, index.getValue(0L).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertEquals(8L, index.maxValue());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(2L));
   }
 
   @Test

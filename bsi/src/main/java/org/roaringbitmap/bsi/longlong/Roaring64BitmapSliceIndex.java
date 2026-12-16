@@ -305,11 +305,15 @@ public class Roaring64BitmapSliceIndex {
       this.minValue = minValue;
       this.maxValue = maxValue;
       grow(64 - Long.numberOfLeadingZeros(maxValue));
-    } else if (this.minValue > minValue) {
-      this.minValue = minValue;
-    } else if (this.maxValue < maxValue) {
-      this.maxValue = maxValue;
-      grow(64 - Long.numberOfLeadingZeros(maxValue));
+    } else {
+      // A batch can move both ends. Only a higher maximum needs another slice.
+      if (this.minValue > minValue) {
+        this.minValue = minValue;
+      }
+      if (this.maxValue < maxValue) {
+        this.maxValue = maxValue;
+        grow(64 - Long.numberOfLeadingZeros(maxValue));
+      }
     }
   }
 

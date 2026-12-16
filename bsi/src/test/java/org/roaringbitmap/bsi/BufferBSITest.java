@@ -110,6 +110,22 @@ public class BufferBSITest {
             });
   }
 
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(0, 4);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 1), Pair.newPair(2, 8)));
+
+    Assertions.assertEquals(1, index.getValue(1).getKey());
+    Assertions.assertEquals(8, index.getValue(2).getKey());
+    Assertions.assertEquals(4, index.getValue(0).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(2));
+  }
+
   @Test
   public void testAdd() {
     MutableBitSliceIndex bsiA = new MutableBitSliceIndex();
