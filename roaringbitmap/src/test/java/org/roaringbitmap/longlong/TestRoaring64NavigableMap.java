@@ -1174,6 +1174,45 @@ public class TestRoaring64NavigableMap {
     assertEquals(123, left.select(0));
   }
 
+  // Unsigned order visits a positive high before a negative one. The signed cache must drop both.
+  @Test
+  public void orAcrossSignedAndUnsignedOrderKeepsCardinality() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+    left.addLong(-1L);
+    left.addLong(123L);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap(false);
+    right.addLong(1L << 32);
+    right.addLong(-2L);
+
+    left.or(right);
+
+    assertEquals(4L, left.getLongCardinality());
+    assertEquals(-2L, left.select(0));
+    assertEquals(-1L, left.select(1));
+    assertEquals(123L, left.select(2));
+    assertEquals(1L << 32, left.select(3));
+  }
+
+  @Test
+  public void xorAcrossSignedAndUnsignedOrderKeepsCardinality() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+    left.addLong(-1L);
+    left.addLong(123L);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap(false);
+    right.addLong(1L << 32);
+    right.addLong(-1L);
+
+    left.xor(right);
+
+    assertEquals(2L, left.getLongCardinality());
+    assertEquals(123L, left.select(0));
+    assertEquals(1L << 32, left.select(1));
+  }
+
   @Test
   public void testAnd_SingleBucket() {
     Roaring64NavigableMap left = newDefaultCtor();
