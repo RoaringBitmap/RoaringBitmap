@@ -1,7 +1,5 @@
 package org.roaringbitmap.insights;
 
-import java.util.Objects;
-
 public class BitmapStatistics {
   private final long bitmapsCount;
   private final ArrayContainersStats arrayContainersStats;
@@ -86,12 +84,15 @@ public class BitmapStatistics {
     return bitmapsCount == that.bitmapsCount
         && bitmapContainerCount == that.bitmapContainerCount
         && runContainerCount == that.runContainerCount
-        && Objects.equals(arrayContainersStats, that.arrayContainersStats);
+        && arrayContainersStats.equals(that.arrayContainersStats);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(bitmapsCount, bitmapContainerCount, runContainerCount);
+    int result = Long.hashCode(bitmapsCount);
+    result = 31 * result + Long.hashCode(bitmapContainerCount);
+    result = 31 * result + Long.hashCode(runContainerCount);
+    return result;
   }
 
   public long getBitmapsCount() {
@@ -155,7 +156,7 @@ public class BitmapStatistics {
 
     @Override
     public int hashCode() {
-      return Objects.hash(containersCount, cardinalitySum);
+      return 31 * Long.hashCode(containersCount) + Long.hashCode(cardinalitySum);
     }
 
     @Override
