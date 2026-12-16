@@ -1543,7 +1543,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   @Override
   public Container ior(RunContainer x) {
-    if (isFull()) {
+    if (x == this || isFull()) {
       return this;
     }
 

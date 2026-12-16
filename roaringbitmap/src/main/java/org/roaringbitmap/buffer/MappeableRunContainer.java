@@ -1423,7 +1423,7 @@ public final class MappeableRunContainer extends MappeableContainer implements C
 
   @Override
   public MappeableContainer ior(MappeableRunContainer x) {
-    if (isFull()) {
+    if (x == this || isFull()) {
       return this;
     }
 
