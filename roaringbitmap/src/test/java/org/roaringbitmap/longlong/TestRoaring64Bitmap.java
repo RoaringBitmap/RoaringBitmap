@@ -748,6 +748,42 @@ public class TestRoaring64Bitmap {
   }
 
   @Test
+  public void testDeserializationAdvancesBigEndianBuffer() throws IOException {
+    final Roaring64Bitmap map = newDefaultCtor();
+    map.addLong(123);
+    int size = (int) map.serializedSizeInBytes();
+    ByteBuffer buffer = ByteBuffer.allocate(size + 2).order(ByteOrder.BIG_ENDIAN);
+    buffer.put((byte) 3);
+    map.serialize(buffer);
+    buffer.put((byte) 42);
+    buffer.position(1);
+
+    Roaring64Bitmap clone = newDefaultCtor();
+    clone.deserialize(buffer);
+    assertEquals(1, clone.getLongCardinality());
+    assertEquals(123, clone.select(0));
+    assertEquals(42, buffer.get() & 0xFF);
+
+    ByteBuffer emptyBuffer = ByteBuffer.allocate(3).order(ByteOrder.BIG_ENDIAN);
+    emptyBuffer.put((byte) 3);
+    newDefaultCtor().serialize(emptyBuffer);
+    emptyBuffer.put((byte) 7);
+    emptyBuffer.position(1);
+    newDefaultCtor().deserialize(emptyBuffer);
+    assertEquals(7, emptyBuffer.get() & 0xFF);
+
+    ByteBuffer little = ByteBuffer.allocate(size + 2).order(ByteOrder.LITTLE_ENDIAN);
+    little.put((byte) 3);
+    map.serialize(little);
+    little.put((byte) 9);
+    little.position(1);
+    Roaring64Bitmap littleClone = newDefaultCtor();
+    littleClone.deserialize(little);
+    assertEquals(123, littleClone.select(0));
+    assertEquals(9, little.get() & 0xFF);
+  }
+
+  @Test
   public void testSerialization_OneValue() throws IOException, ClassNotFoundException {
     final Roaring64Bitmap map = newDefaultCtor();
     map.addLong(123);

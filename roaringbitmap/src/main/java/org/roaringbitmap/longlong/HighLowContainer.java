@@ -256,10 +256,16 @@ public class HighLowContainer {
     clear();
     byte emptyTag = byteBuffer.get();
     if (emptyTag == EMPTY_TAG) {
+      if (byteBuffer != buffer) {
+        buffer.position(buffer.position() + byteBuffer.position());
+      }
       return;
     }
     art.deserializeArt(byteBuffer);
     containers.deserialize(byteBuffer);
+    if (byteBuffer != buffer) {
+      buffer.position(buffer.position() + byteBuffer.position());
+    }
   }
 
   /**
