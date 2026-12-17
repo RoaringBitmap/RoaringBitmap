@@ -11,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.LongBuffer;
+import java.util.Arrays;
 
 public class TestEmptyContainerAnd {
 
@@ -53,5 +55,48 @@ public class TestEmptyContainerAnd {
 
     MappeableContainer dropped = values.iand(new MappeableRunContainer());
     assertEquals(0, dropped.getCardinality());
+  }
+
+  @Test
+  public void emptyIntersectionLeavesWordsPastTheLimit() {
+    long[] backing = new long[2048];
+    Arrays.fill(backing, -1L);
+    LongBuffer view = LongBuffer.wrap(backing);
+    view.limit(1024);
+    new MappeableBitmapContainer(view, -1).iand(new MappeableArrayContainer());
+    for (int i = 0; i < 1024; i++) {
+      assertEquals(0L, backing[i]);
+    }
+    for (int i = 1024; i < backing.length; i++) {
+      assertEquals(-1L, backing[i]);
+    }
+  }
+
+  @Test
+  public void emptyIntersectionOnAZeroLimitHeapBufferClearsNothing() {
+    long[] backing = new long[] {-1L, -1L};
+    LongBuffer view = LongBuffer.wrap(backing);
+    view.limit(0);
+    int cardinality = BufferUtil.intersectArrayIntoBitmap(view, CharBuffer.allocate(0), 0);
+    assertEquals(0, cardinality);
+    assertEquals(-1L, backing[0]);
+    assertEquals(-1L, backing[1]);
+  }
+
+  @Test
+  public void emptyIntersectionOnASliceClearsOnlyTheSlice() {
+    long[] backing = new long[2048];
+    Arrays.fill(backing, -1L);
+    LongBuffer whole = LongBuffer.wrap(backing);
+    whole.position(1024);
+    whole.limit(2048);
+    LongBuffer slice = whole.slice();
+    new MappeableBitmapContainer(slice, -1).iand(new MappeableArrayContainer());
+    for (int i = 0; i < 1024; i++) {
+      assertEquals(-1L, backing[i]);
+    }
+    for (int i = 1024; i < backing.length; i++) {
+      assertEquals(0L, backing[i]);
+    }
   }
 }

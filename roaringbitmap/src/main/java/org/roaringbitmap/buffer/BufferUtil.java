@@ -829,15 +829,14 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(LongBuffer bitmap, CharBuffer array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set. array() can be longer than the view,
+      // including a zero-limit buffer whose offset is still zero.
+      clearVisibleWords(bitmap);
+      return 0;
+    }
     if (isBackedBySimpleArray(bitmap)) {
       return intersectArrayIntoBitmap(bitmap.array(), array, length);
-    }
-    if (length == 0) {
-      // An empty array leaves no bits set.
-      for (int i = 0; i < bitmap.limit(); i++) {
-        bitmap.put(i, 0L);
-      }
-      return 0;
     }
     int lastWordIndex = 0;
     int wordIndex = 0;
@@ -870,6 +869,16 @@ public final class BufferUtil {
       }
     }
     return cardinality;
+  }
+
+  private static void clearVisibleWords(LongBuffer bitmap) {
+    if (bitmap.hasArray() && bitmap.arrayOffset() == 0) {
+      Arrays.fill(bitmap.array(), 0, bitmap.limit(), 0L);
+      return;
+    }
+    for (int i = 0; i < bitmap.limit(); i++) {
+      bitmap.put(i, 0L);
+    }
   }
 
   protected static int unsignedExclusiveUnion2by2(
