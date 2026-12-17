@@ -250,20 +250,26 @@ public class Roaring64BitmapSliceIndex {
     this.runOptimized = buffer.get() == (byte) 1;
 
     // read ebm
-    Roaring64Bitmap ebm = new Roaring64Bitmap();
-    ebm.deserialize(buffer);
-    this.ebM = ebm;
-    // read back
-    buffer.position(buffer.position() + ebm.getSizeInBytes());
+    this.ebM = readBitmap(buffer);
     int bitDepth = buffer.getInt();
     Roaring64Bitmap[] ba = new Roaring64Bitmap[bitDepth];
     for (int i = 0; i < bitDepth; i++) {
-      Roaring64Bitmap rb = new Roaring64Bitmap();
-      rb.deserialize(buffer);
-      ba[i] = rb;
-      buffer.position(buffer.position() + rb.getSizeInBytes());
+      ba[i] = readBitmap(buffer);
     }
     this.bA = ba;
+  }
+
+  /**
+   * Reads one bitmap and leaves the buffer just past it. Roaring64Bitmap.deserialize(ByteBuffer)
+   * moves the position of a little-endian buffer but not that of a big-endian one, so the position
+   * is set from where the bitmap starts.
+   */
+  private static Roaring64Bitmap readBitmap(ByteBuffer buffer) throws IOException {
+    int start = buffer.position();
+    Roaring64Bitmap rb = new Roaring64Bitmap();
+    rb.deserialize(buffer);
+    buffer.position(start + (int) rb.serializedSizeInBytes());
+    return rb;
   }
 
   public int serializedSizeInBytes() {

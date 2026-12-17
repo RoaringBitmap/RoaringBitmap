@@ -161,6 +161,27 @@ public class R64BSITest {
   }
 
   @Test
+  public void testBufferPositionAfterDeserialize() throws IOException {
+    Roaring64BitmapSliceIndex bsi = new Roaring64BitmapSliceIndex(1, 99);
+    LongStream.range(1, 100).forEach(x -> bsi.setValue(x, x));
+    java.nio.ByteOrder[] orders = {
+      java.nio.ByteOrder.BIG_ENDIAN, java.nio.ByteOrder.LITTLE_ENDIAN
+    };
+    for (java.nio.ByteOrder order : orders) {
+      ByteBuffer buffer = ByteBuffer.allocate(bsi.serializedSizeInBytes() + 1).order(order);
+      bsi.serialize(buffer);
+      buffer.put((byte) 42);
+      buffer.flip();
+
+      Roaring64BitmapSliceIndex newBsi = new Roaring64BitmapSliceIndex();
+      newBsi.deserialize(buffer);
+      LongStream.range(1, 100)
+          .forEach(x -> Assertions.assertEquals(x, (long) newBsi.getValue(x).getKey()));
+      Assertions.assertEquals(42, buffer.get());
+    }
+  }
+
+  @Test
   public void testIO4Buffer() throws IOException {
     Roaring64BitmapSliceIndex bsi = new Roaring64BitmapSliceIndex(1, 99);
     LongStream.range(1, 100).forEach(x -> bsi.setValue(x, x));
