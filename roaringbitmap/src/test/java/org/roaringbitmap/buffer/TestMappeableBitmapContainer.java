@@ -27,6 +27,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.CharBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
@@ -431,6 +432,68 @@ public class TestMappeableBitmapContainer {
     for (char i = 10; i < 8192; i++) {
       assertTrue(bc.contains(i));
     }
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnSlicedHeapBuffer() {
+    long[] backing = new long[2048];
+    backing[0] = 1L;
+    LongBuffer whole = LongBuffer.wrap(backing);
+    whole.position(1024);
+    whole.limit(2048);
+    LongBuffer slice = whole.slice();
+    fillFirstValues(slice, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(slice, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnDirectBuffer() {
+    LongBuffer direct =
+        ByteBuffer.allocateDirect(1024 * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).asLongBuffer();
+    fillFirstValues(direct, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(direct, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnLongerHeapArray() {
+    long[] backing = new long[2048];
+    backing[1024] = 1L;
+    LongBuffer view = LongBuffer.wrap(backing);
+    view.limit(1024);
+    fillFirstValues(view, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(view, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdWithAdvancedPosition() {
+    LongBuffer buffer = LongBuffer.allocate(1024);
+    fillFirstValues(buffer, 4097);
+    buffer.position(3);
+    MappeableContainer converted = new MappeableBitmapContainer(buffer, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+    assertEquals(3, buffer.position());
+  }
+
+  private static void fillFirstValues(LongBuffer bitmap, int count) {
+    for (int i = 0; i < count; i++) {
+      int word = i >>> 6;
+      bitmap.put(word, bitmap.get(word) | (1L << i));
+    }
+  }
+
+  private static void assertExclusiveRange(MappeableContainer container, int from, int to) {
+    assertTrue(container instanceof MappeableArrayContainer);
+    assertEquals(to - from, container.getCardinality());
+    for (int i = from; i < to; i++) {
+      assertTrue(container.contains((char) i), Integer.toString(i));
+    }
+    if (from > 0) {
+      assertFalse(container.contains((char) (from - 1)));
+    }
+    assertFalse(container.contains((char) to));
   }
 
   @Test
