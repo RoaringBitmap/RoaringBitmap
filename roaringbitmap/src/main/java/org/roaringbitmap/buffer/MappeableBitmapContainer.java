@@ -1557,13 +1557,14 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     if ((begin > end) || (end > (1 << 16))) {
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
-    MappeableBitmapContainer answer = clone();
-    int prevOnesInRange = answer.cardinalityInRange(begin, end);
-    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
-    answer.updateCardinality(prevOnesInRange, 0);
-    if (answer.getCardinality() <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
-      return answer.toArrayContainer();
+    int removed = cardinalityInRange(begin, end);
+    int newCard = cardinality - removed;
+    if (newCard <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      return copyAsArrayExcept(begin, end, newCard);
     }
+    MappeableBitmapContainer answer = clone();
+    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
+    answer.updateCardinality(removed, 0);
     return answer;
   }
 
@@ -1719,6 +1720,47 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
       throw new RuntimeException("Internal error.");
     }
     return ac;
+  }
+
+  // The result is an array, so write the surviving bits straight into it.
+  private MappeableArrayContainer copyAsArrayExcept(int begin, int end, int newCard) {
+    if (newCard == 0) {
+      return new MappeableArrayContainer();
+    }
+    MappeableArrayContainer ac = new MappeableArrayContainer(newCard);
+    char[] array = ac.content.array();
+    int pos = 0;
+    int len = bitmap.limit();
+    int base = 0;
+    for (int k = 0; k < len; ++k) {
+      long bitset = bitsOutside(bitmap.get(k), base, begin, end);
+      while (bitset != 0) {
+        array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
+        bitset &= bitset - 1;
+      }
+      base += 64;
+    }
+    if (pos != newCard) {
+      throw new RuntimeException("Internal error.");
+    }
+    ac.cardinality = newCard;
+    return ac;
+  }
+
+  // Bits of word set outside [begin, end). wordBase is the value of bit 0.
+  private static long bitsOutside(long word, int wordBase, int begin, int end) {
+    int wordEnd = wordBase + 64;
+    if (end <= wordBase || begin >= wordEnd) {
+      return word;
+    }
+    int from = Math.max(begin, wordBase) - wordBase;
+    int to = Math.min(end, wordEnd) - wordBase;
+    if (from == 0 && to == 64) {
+      return 0L;
+    }
+    long keepLow = from == 0 ? 0L : -1L >>> (64 - from);
+    long keepHigh = to == 64 ? 0L : -1L << to;
+    return word & (keepLow | keepHigh);
   }
 
   @Override
