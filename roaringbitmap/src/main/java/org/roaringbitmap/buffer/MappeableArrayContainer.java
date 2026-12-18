@@ -1080,7 +1080,8 @@ public final class MappeableArrayContainer extends MappeableContainer implements
     if (!BufferUtil.isBackedBySimpleArray(this.content)) {
       throw new RuntimeException("Should not happen. Internal bug.");
     }
-    Util.fillArray(bitmapContainer.bitmap.array(), content.array());
+    Util.fillArray(
+        bitmapContainer.bitmap.array(), content.array(), bitmapContainer.bitmap.limit());
   }
 
   // for use in inot range known to be nonempty

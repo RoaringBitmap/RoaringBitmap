@@ -97,11 +97,21 @@ public class TestFastAggregation {
       right.add(i);
     }
     long[] buffer = new long[1025];
+    buffer[1024] = -1L;
     RoaringBitmap result = FastAggregation.workShyAnd(buffer, left, right);
     assertEquals(left, result);
 
     result = FastAggregation.workAndMemoryShyAnd(buffer, left, right);
     assertEquals(left, result);
+
+    // More than 4096 values stay in a bitmap container. The spare word is not a bit.
+    RoaringBitmap denseLeft = new RoaringBitmap();
+    RoaringBitmap denseRight = new RoaringBitmap();
+    denseLeft.add(0L, 6000L);
+    denseRight.add(0L, 6000L);
+    buffer[1024] = -1L;
+    assertEquals(denseLeft, FastAggregation.workShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(denseLeft, FastAggregation.workAndMemoryShyAnd(buffer, denseLeft, denseRight));
   }
 
   // One workspace is refilled for every shared key, including a buffer that is not 1024 words.

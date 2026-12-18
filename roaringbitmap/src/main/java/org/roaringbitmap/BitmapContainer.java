@@ -101,7 +101,12 @@ public final class BitmapContainer extends Container implements Cloneable {
 
   private BitmapContainer(int newCardinality, long[] newBitmap) {
     this.cardinality = newCardinality;
-    this.bitmap = newBitmap.clone();
+    // A caller buffer may be longer than a container. The copy is the container.
+    if (newBitmap.length > MAX_CAPACITY / 64) {
+      this.bitmap = Arrays.copyOf(newBitmap, MAX_CAPACITY / 64);
+    } else {
+      this.bitmap = newBitmap.clone();
+    }
   }
 
   /**
@@ -202,7 +207,8 @@ public final class BitmapContainer extends Container implements Cloneable {
   @Override
   public int andCardinality(final BitmapContainer value2) {
     int newCardinality = 0;
-    for (int k = 0; k < this.bitmap.length; ++k) {
+    int len = commonWords(value2);
+    for (int k = 0; k < len; ++k) {
       newCardinality += Long.bitCount(this.bitmap[k] & value2.bitmap[k]);
     }
     return newCardinality;
@@ -302,9 +308,22 @@ public final class BitmapContainer extends Container implements Cloneable {
   /**
    * Recomputes the cardinality of the bitmap.
    */
+  // A container is 1024 words. Extra words belong to a caller buffer, not to the bits.
+  private int usedWords() {
+    int max = MAX_CAPACITY / 64;
+    return bitmap.length <= max ? bitmap.length : max;
+  }
+
+  private int commonWords(BitmapContainer other) {
+    int len = usedWords();
+    int otherWords = other.usedWords();
+    return len <= otherWords ? len : otherWords;
+  }
+
   void computeCardinality() {
     this.cardinality = 0;
-    for (int k = 0; k < this.bitmap.length; k++) {
+    int n = usedWords();
+    for (int k = 0; k < n; k++) {
       this.cardinality += Long.bitCount(this.bitmap[k]);
     }
   }
@@ -547,14 +566,16 @@ public final class BitmapContainer extends Container implements Cloneable {
   public Container iand(final BitmapContainer b2) {
     if (-1 == cardinality) {
       // in lazy mode, just intersect the bitmaps, can repair afterwards
-      for (int i = 0; i < bitmap.length; ++i) {
+      int len = commonWords(b2);
+      for (int i = 0; i < len; ++i) {
         bitmap[i] &= b2.bitmap[i];
       }
       return this;
     } else {
       int newCardinality = andCardinality(b2);
       if (newCardinality > ArrayContainer.DEFAULT_MAX_SIZE) {
-        for (int k = 0; k < this.bitmap.length; ++k) {
+        int len = commonWords(b2);
+        for (int k = 0; k < len; ++k) {
           this.bitmap[k] = this.bitmap[k] & b2.bitmap[k];
         }
         this.cardinality = newCardinality;

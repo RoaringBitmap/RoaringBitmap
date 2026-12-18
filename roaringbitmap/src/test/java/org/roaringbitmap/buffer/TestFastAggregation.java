@@ -68,6 +68,7 @@ public class TestFastAggregation {
       right.add(i);
     }
     long[] buffer = new long[1025];
+    buffer[1024] = -1L;
     MutableRoaringBitmap result = BufferFastAggregation.workShyAnd(buffer, left, right);
     assertEquals(left, result);
 
@@ -76,6 +77,20 @@ public class TestFastAggregation {
 
     result = BufferFastAggregation.workShyAnd(buffer, Arrays.asList(left, right).iterator());
     assertEquals(left, result);
+
+    // More than 4096 values stay in a bitmap container. The spare word is not a bit.
+    MutableRoaringBitmap denseLeft = new MutableRoaringBitmap();
+    MutableRoaringBitmap denseRight = new MutableRoaringBitmap();
+    denseLeft.add(0L, 6000L);
+    denseRight.add(0L, 6000L);
+    buffer[1024] = -1L;
+    assertEquals(denseLeft, BufferFastAggregation.workShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(
+        denseLeft, BufferFastAggregation.workAndMemoryShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(
+        denseLeft,
+        BufferFastAggregation.workShyAnd(
+            buffer, Arrays.asList(denseLeft, denseRight).iterator()));
   }
 
   // One workspace is refilled for every shared key, including a buffer that is not 1024 words.

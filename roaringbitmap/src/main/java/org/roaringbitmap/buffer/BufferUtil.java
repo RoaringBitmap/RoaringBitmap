@@ -1225,7 +1225,14 @@ public final class BufferUtil {
     if (numContainers == 0) {
       return new char[0];
     }
-    return BitSetUtil.arrayContainerBufferOf(0, words.length, numContainers, words);
+    // Keys are 16-bit. Words past a container are not keys, even if the caller
+    // buffer is longer.
+    int keyWords = words.length;
+    int maxWords = org.roaringbitmap.BitmapContainer.MAX_CAPACITY / 64;
+    if (keyWords > maxWords) {
+      keyWords = maxWords;
+    }
+    return BitSetUtil.arrayContainerBufferOf(0, keyWords, numContainers, words);
   }
 
   /**
