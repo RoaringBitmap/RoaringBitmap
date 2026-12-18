@@ -35,7 +35,11 @@ import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.SortedMap;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.TreeMap;
+import java.util.stream.LongStream;
+import java.util.stream.StreamSupport;
 
 /**
  * Roaring64NavigableMap extends RoaringBitmap to the whole range of longs (or unsigned longs). It
@@ -1393,6 +1397,22 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     final Iterator<Map.Entry<Integer, BitmapDataProvider>> it = highToBitmap.entrySet().iterator();
 
     return toIterator(it, false);
+  }
+
+  @Override
+  public LongStream stream() {
+    if (!signedLongs) {
+      return LongBitmapDataProvider.super.stream();
+    }
+    // Signed iteration is already the natural order of long, including mixed signs.
+    int characteristics =
+        Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SORTED | Spliterator.SIZED;
+    Spliterator.OfLong spliterator =
+        Spliterators.spliterator(
+            new ImmutableLongBitmapDataProvider.RoaringOfLong(getLongIterator()),
+            getLongCardinality(),
+            characteristics);
+    return StreamSupport.longStream(spliterator, false);
   }
 
   protected LongIterator toIterator(

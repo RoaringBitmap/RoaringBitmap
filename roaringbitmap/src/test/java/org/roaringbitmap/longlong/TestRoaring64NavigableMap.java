@@ -44,6 +44,7 @@ import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Random;
 import java.util.Set;
+import java.util.Spliterator;
 
 public class TestRoaring64NavigableMap {
 
@@ -2549,5 +2550,33 @@ public class TestRoaring64NavigableMap {
         assertEquals(Long.MIN_VALUE, map.select(1));
       }
     }
+  }
+
+  @Test
+  public void testStream_isSortedWhenOrderIsSigned() {
+    // [0, 2^31). sorted() must not buffer the whole map.
+    Roaring64NavigableMap signedWide = new Roaring64NavigableMap(true);
+    signedWide.addRange(0, 1L << 31);
+    assertEquals(
+        Spliterator.SORTED,
+        signedWide.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, signedWide.stream().sorted().findFirst().getAsLong());
+
+    // Signed iteration stays in natural order when the values have both signs.
+    Roaring64NavigableMap signedMixed = new Roaring64NavigableMap(true);
+    signedMixed.addLong(-1);
+    signedMixed.addLong(1);
+    assertEquals(
+        Spliterator.SORTED,
+        signedMixed.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {-1L, 1L}, signedMixed.toArray());
+    assertEquals(-1L, signedMixed.stream().sorted().findFirst().getAsLong());
+
+    Roaring64NavigableMap unsignedMixed = new Roaring64NavigableMap(false);
+    unsignedMixed.addLong(1);
+    unsignedMixed.addLong(-1);
+    assertEquals(0, unsignedMixed.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {1L, -1L}, unsignedMixed.toArray());
+    assertArrayEquals(new long[] {-1L, 1L}, unsignedMixed.stream().sorted().toArray());
   }
 }

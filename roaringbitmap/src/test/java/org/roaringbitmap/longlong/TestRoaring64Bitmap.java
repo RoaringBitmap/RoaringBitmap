@@ -563,6 +563,27 @@ public class TestRoaring64Bitmap {
   }
 
   @Test
+  public void testStream_isSortedWhenEndpointsShareASign() {
+    Roaring64Bitmap empty = newDefaultCtor();
+    assertEquals(
+        Spliterator.SORTED, empty.stream().spliterator().characteristics() & Spliterator.SORTED);
+
+    Roaring64Bitmap nonnegative = newDefaultCtor();
+    nonnegative.addLong(0);
+    nonnegative.addLong(5);
+    assertEquals(
+        Spliterator.SORTED,
+        nonnegative.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, nonnegative.stream().sorted().findFirst().getAsLong());
+
+    Roaring64Bitmap wide = newDefaultCtor();
+    wide.addRange(0L, 1L << 31);
+    assertEquals(
+        Spliterator.SORTED, wide.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, wide.stream().sorted().findFirst().getAsLong());
+  }
+
+  @Test
   public void testReverseStream_matchesReverseIterator() {
     Roaring64Bitmap map = newDefaultCtor();
 

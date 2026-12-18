@@ -134,4 +134,26 @@ public class TestStreams {
     assertEquals(-1, sorted[0]);
     assertEquals(1, sorted[1]);
   }
+
+  @Test
+  public void streamIsSortedWhenEndpointsShareASign() {
+    assertEquals(
+        Spliterator.SORTED,
+        RoaringBitmap.bitmapOf().stream().spliterator().characteristics() & Spliterator.SORTED);
+
+    RoaringBitmap negatives = RoaringBitmap.bitmapOf(-2, -1);
+    assertEquals(
+        Spliterator.SORTED,
+        negatives.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(-2, negatives.stream().sorted().findFirst().getAsInt());
+
+    // 0 through Integer.MAX_VALUE - 1. sorted() must not buffer the whole bitmap.
+    RoaringBitmap nonnegative = new RoaringBitmap();
+    nonnegative.add(0L, (long) Integer.MAX_VALUE);
+    assertEquals(
+        Spliterator.SORTED,
+        nonnegative.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0, nonnegative.stream().sorted().findFirst().getAsInt());
+    assertEquals((long) Integer.MAX_VALUE, nonnegative.stream().count());
+  }
 }

@@ -84,10 +84,18 @@ public interface ImmutableBitmapDataProvider {
   PeekableIntIterator getReverseIntIterator();
 
   /**
-   * @return an Ordered, Distinct and Sized IntStream in unsigned ascending order
+   * Returns an ordered, distinct and sized stream in unsigned ascending order.
+   *
+   * <p>The stream is also sorted when the bitmap is empty or its first and last values have the
+   * same sign. That unsigned order is then the signed natural order.
+   *
+   * @return the values in unsigned ascending order
    */
   public default IntStream stream() {
     int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (isEmpty() || (first() >= 0) == (last() >= 0)) {
+      characteristics |= Spliterator.SORTED;
+    }
     Spliterator.OfInt x =
         Spliterators.spliterator(
             new RoaringOfInt(getIntIterator()), getLongCardinality(), characteristics);
