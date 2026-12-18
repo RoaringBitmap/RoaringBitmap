@@ -246,15 +246,27 @@ public class HighLowContainer {
   }
 
   /**
-   * deserialize from the input ByteBuffer in little endian, whatever its byte order. On success, its
-   * position is moved past the bytes read.
+   * deserialize from the input ByteBuffer in little endian, whatever its byte order. On success,
+   * its position is moved past the bytes read. On failure, the position is unchanged.
    * @param buffer the ByteBuffer
    * @throws IOException indicate exception happened
    */
   public void deserialize(ByteBuffer buffer) throws IOException {
-    ByteBuffer littleEndian = buffer.slice().order(LITTLE_ENDIAN);
-    deserializeFrom(littleEndian);
-    buffer.position(buffer.position() + littleEndian.position());
+    if (buffer.order() == LITTLE_ENDIAN) {
+      // The caller is already little endian, so a slice per bitmap is only garbage.
+      int position = buffer.position();
+      try {
+        deserializeFrom(buffer);
+      } catch (IOException | RuntimeException e) {
+        buffer.position(position);
+        throw e;
+      }
+    } else {
+      ByteBuffer littleEndian = buffer.slice().order(LITTLE_ENDIAN);
+      deserializeFrom(littleEndian);
+      // The slice does not move the caller. Advance once, including an empty bitmap.
+      buffer.position(buffer.position() + littleEndian.position());
+    }
   }
 
   private void deserializeFrom(ByteBuffer buffer) throws IOException {

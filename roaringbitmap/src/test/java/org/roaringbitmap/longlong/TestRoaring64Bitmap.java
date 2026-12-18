@@ -24,6 +24,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.*;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.*;
@@ -781,6 +782,29 @@ public class TestRoaring64Bitmap {
     littleClone.deserialize(little);
     assertEquals(123, littleClone.select(0));
     assertEquals(9, little.get() & 0xFF);
+  }
+
+  @Test
+  public void testFailedDeserializeLeavesBufferPosition() throws IOException {
+    Roaring64Bitmap map = newDefaultCtor();
+    map.addLong(123);
+    int size = (int) map.serializedSizeInBytes();
+    ByteBuffer serialized = ByteBuffer.allocate(size);
+    map.serialize(serialized);
+    serialized.flip();
+    assertTrue(size > 2);
+
+    ByteOrder[] orders = {ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN};
+    for (ByteOrder order : orders) {
+      ByteBuffer buffer = ByteBuffer.allocate(size).order(order);
+      buffer.put(serialized);
+      serialized.rewind();
+      buffer.flip();
+      // Not enough bytes for the art header after the non-empty tag.
+      buffer.limit(2);
+      assertThrows(BufferUnderflowException.class, () -> newDefaultCtor().deserialize(buffer));
+      assertEquals(0, buffer.position());
+    }
   }
 
   @Test
