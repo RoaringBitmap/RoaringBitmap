@@ -1305,6 +1305,53 @@ public class TestRoaring64NavigableMap {
     return ((long) (random.nextInt(12) - 6) << 32) | random.nextInt(2);
   }
 
+  // Updates run from the highest bucket downward, so each one invalidates an earlier prefix.
+  @Test
+  public void rankAfterDescendingXorUsesTheRemainingPrefix() {
+    for (boolean signed : new boolean[] {true, false}) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      int buckets = 64;
+      for (int high = 0; high < buckets; high++) {
+        map.addLong(((long) high) << 32);
+      }
+      assertEquals(buckets, map.getLongCardinality());
+
+      for (int high = buckets - 1; high >= 1; high--) {
+        Roaring64NavigableMap one = new Roaring64NavigableMap(signed);
+        one.addLong(((long) high) << 32);
+        map.xor(one);
+        // The removed bucket is the highest remaining key, so this rank stays inside the prefix.
+        assertEquals(high, map.rankLong(((long) (high - 1)) << 32));
+      }
+      assertEquals(1L, map.getLongCardinality());
+      assertEquals(0L, map.select(0));
+    }
+  }
+
+  @Test
+  public void andNotAfterCachedCardinalityKeepsTheSurvivingValue() {
+    for (boolean signed : new boolean[] {true, false}) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      Roaring64NavigableMap drop = new Roaring64NavigableMap(signed);
+      int buckets = 64;
+      for (int high = 0; high < buckets; high++) {
+        long value = ((long) high) << 32;
+        map.addLong(value);
+        if (high != 7) {
+          drop.addLong(value);
+        }
+      }
+      assertEquals(buckets, map.getLongCardinality());
+
+      map.andNot(drop);
+
+      assertEquals(1L, map.getLongCardinality());
+      assertEquals(7L << 32, map.select(0));
+      assertEquals(0L, map.rankLong(6L << 32));
+      assertEquals(1L, map.rankLong(7L << 32));
+    }
+  }
+
   @Test
   public void testAnd_SingleBucket() {
     Roaring64NavigableMap left = newDefaultCtor();
