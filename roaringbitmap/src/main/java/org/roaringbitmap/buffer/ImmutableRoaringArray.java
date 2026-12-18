@@ -4,6 +4,7 @@
 
 package org.roaringbitmap.buffer;
 
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.InvalidRoaringFormat;
 
 import java.io.DataOutput;
@@ -444,8 +445,8 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
     MappeableContainerPointer cp = this.getContainerPointer();
     int hashvalue = 0;
     while (cp.hasContainer()) {
-      int th = cp.key() * 0xF0F0F0 + cp.getContainer().hashCode();
-      hashvalue = 31 * hashvalue + th;
+      hashvalue =
+          31 * hashvalue + ContainerHash.hashEntry(cp.key(), cp.getContainer().hashCode());
       cp.advance();
     }
     return hashvalue;

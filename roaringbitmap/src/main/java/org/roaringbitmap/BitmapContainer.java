@@ -514,7 +514,7 @@ public final class BitmapContainer extends Container implements Cloneable {
 
   @Override
   public int hashCode() {
-    return Arrays.hashCode(this.bitmap);
+    return ContainerHash.hashBitmap(bitmap);
   }
 
   @Override

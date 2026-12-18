@@ -457,11 +457,7 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public int hashCode() {
-    int hash = 0;
-    for (int k = 0; k < cardinality; ++k) {
-      hash += 31 * hash + content[k];
-    }
-    return hash;
+    return ContainerHash.hashArray(content, cardinality);
   }
 
   @Override

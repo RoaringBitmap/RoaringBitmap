@@ -38,6 +38,7 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableMap;
@@ -267,6 +268,42 @@ public class TestRoaring64NavigableMap {
     assertEquals(left.hashCode(), right.hashCode());
     assertEquals(left, right);
     assertEquals(right, left);
+  }
+
+  @Test
+  public void testHashCodeDoesNotDependOnTheEncoding() {
+    long base = 5_000_000_000L;
+    Roaring64NavigableMap byValues = newDefaultCtor(); // an array container
+    for (long i = 0; i < 100; i++) {
+      byValues.addLong(base + i);
+    }
+    Roaring64NavigableMap byRange = newDefaultCtor(); // a run container
+    byRange.addRange(base, base + 100);
+    assertEquals(byValues, byRange);
+    assertEquals(byValues.hashCode(), byRange.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDoesNotDependOnTheOrderOfTheKeys() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (long value : new long[] {-1L, 0L, 1L << 40, Long.MIN_VALUE}) {
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    assertEquals(signed, unsigned);
+    assertEquals(signed.hashCode(), unsigned.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDependsOnTheHighBits() {
+    Set<Integer> hashes = new HashSet<>();
+    for (long high = 0; high < 100; high++) {
+      for (long low = 0; low < 100; low++) {
+        hashes.add(Roaring64NavigableMap.bitmapOf((high << 32) | low).hashCode());
+      }
+    }
+    assertTrue(hashes.size() > 9_995);
   }
 
   @Test
@@ -2334,18 +2371,18 @@ public class TestRoaring64NavigableMap {
   // https://github.com/RoaringBitmap/RoaringBitmap/issues/828
   @Test
   public void testOr_negativeInt_sortedHighs_signedLongsTrue() {
-      Roaring64NavigableMap a = newDefaultCtor();
-      a.add(-1L);  // upper 32 bits = 0xFFFFFFFF (-1 as signed int)
+    Roaring64NavigableMap a = newDefaultCtor();
+    a.add(-1L); // upper 32 bits = 0xFFFFFFFF (-1 as signed int)
 
-      Roaring64NavigableMap b = newDefaultCtor();
-      b.add(0L);   // upper 32 bits = 0x00000000
-      b.add(1L);
+    Roaring64NavigableMap b = newDefaultCtor();
+    b.add(0L); // upper 32 bits = 0x00000000
+    b.add(1L);
 
-      Roaring64NavigableMap dst = newDefaultCtor();
-      dst.or(a);
-      dst.or(b);
+    Roaring64NavigableMap dst = newDefaultCtor();
+    dst.or(a);
+    dst.or(b);
 
-      Assertions.assertEquals(dst.getLongCardinality(), 3);
+    Assertions.assertEquals(dst.getLongCardinality(), 3);
   }
 
   private static byte[] serializeToBytes(Roaring64NavigableMap bitmap, int serializationMode)
@@ -2550,4 +2587,5 @@ public class TestRoaring64NavigableMap {
       }
     }
   }
+
 }

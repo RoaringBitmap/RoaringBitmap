@@ -12,9 +12,11 @@ import org.roaringbitmap.ArraysShim;
 import org.roaringbitmap.CharIterator;
 import org.roaringbitmap.Container;
 import org.roaringbitmap.ContainerBatchIterator;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.IntConsumer;
 import org.roaringbitmap.PeekableCharIterator;
 import org.roaringbitmap.RunContainer;
+import org.roaringbitmap.Util;
 
 import java.io.DataOutput;
 import java.io.IOException;
@@ -995,11 +997,10 @@ public final class MappeableRunContainer extends MappeableContainer implements C
 
   @Override
   public int hashCode() {
-    int hash = 0;
-    for (int k = 0; k < nbrruns * 2; ++k) {
-      hash += 31 * hash + valueslength.get(k);
+    if (BufferUtil.isBackedBySimpleArray(valueslength)) {
+      return ContainerHash.hashRuns(valueslength.array(), nbrruns);
     }
-    return hash;
+    return ContainerHash.hashRuns(valueslength, nbrruns);
   }
 
   @Override
