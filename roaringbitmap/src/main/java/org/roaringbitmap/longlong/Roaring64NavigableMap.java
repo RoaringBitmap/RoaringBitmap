@@ -605,16 +605,23 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           highToBitmap.tailMap(firstHighNotValid, true);
 
       // sortedHighsValid is the number of cached highs below this boundary.
-      // Counting the tail walks every later bucket.
+      // Counting the tail walks every later bucket. One rank used to stop at the
+      // requested high, so the next rank searched the tree again. Extend a small
+      // batch past that high. The next ranks then hit the valid prefix.
       int indexOk = sortedHighsValid;
+      final int batch = 32;
+      int extra = 0;
+      boolean past = false;
 
       Iterator<Entry<Integer, BitmapDataProvider>> it = tailMap.entrySet().iterator();
       while (it.hasNext()) {
         Entry<Integer, BitmapDataProvider> e = it.next();
         int currentHigh = e.getKey();
 
-        if (compare(currentHigh, high) > 0) {
-          // No need to compute more than needed
+        if (!past && compare(currentHigh, high) > 0) {
+          past = true;
+        }
+        if (past && extra >= batch) {
           break;
         } else if (e.getValue().isEmpty()) {
           // highToBitmap cannot be modified as we iterate over it
@@ -628,6 +635,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
           // We have added one valid cardinality
           indexOk++;
+          if (past) {
+            extra++;
+          }
         }
       }
 
