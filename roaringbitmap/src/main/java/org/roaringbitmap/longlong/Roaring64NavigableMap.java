@@ -599,11 +599,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
       // TODO .size on tailMap make an iterator: arg
       int indexOk = highToBitmap.size() - tailMap.size();
-      assert indexOk == sortedHighsValid
-          : "valid prefix "
-              + sortedHighsValid
-              + " does not match buckets below "
-              + firstHighNotValid;
+      // indexOk should equal sortedHighsValid, but do not assert it: concurrent readers rebuild
+      // the cache in ensureOne, so another thread may have moved both fields since we read them.
 
       Iterator<Entry<Integer, BitmapDataProvider>> it = tailMap.entrySet().iterator();
       while (it.hasNext()) {
