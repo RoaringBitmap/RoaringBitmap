@@ -285,15 +285,18 @@ public class Roaring64BitmapSliceIndex {
    * SetValue sets a value for a given columnID.
    */
   public void setValue(long columnId, long value) {
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedBits);
   }
 
-  private void setValueInternal(long columnId, long value) {
+  private void setValueInternal(long columnId, long value, int populatedBits) {
     for (int i = 0; i < this.bitCount(); i += 1) {
       if ((value & (1L << i)) > 0) {
         this.bA[i].add(columnId);
-      } else {
+      } else if (i < populatedBits) {
+        // Slices above the bits written so far are empty. A remove there allocates
+        // a key for every earlier row when one later value widens the index.
         this.bA[i].remove(columnId);
       }
     }
@@ -338,9 +341,18 @@ public class Roaring64BitmapSliceIndex {
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).max().getAsLong();
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
+    // Clears stay within bits that already hold a column. A wide value at the end
+    // does not make earlier rows clear empty slices. A repeated column still clears
+    // the bits its previous value set.
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue, maxValue);
     for (Pair<Long, Long> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      long value = pair.getValue();
+      setValueInternal(pair.getKey(), value, populatedBits);
+      int bits = 64 - Long.numberOfLeadingZeros(value);
+      if (bits > populatedBits) {
+        populatedBits = bits;
+      }
     }
   }
 

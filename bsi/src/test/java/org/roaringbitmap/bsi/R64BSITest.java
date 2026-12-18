@@ -13,6 +13,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -109,6 +110,57 @@ public class R64BSITest {
     Assertions.assertEquals(4, index.bitCount());
     Assertions.assertTrue(
         index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(2L));
+  }
+
+  @Test
+  public void setValuesWideTailKeepsEarlierRows() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(0L, 4L);
+
+    List<Pair<Long, Long>> values = new ArrayList<>();
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair((long) column, 1L));
+    }
+    values.add(Pair.newPair(33L, 1L << 40));
+    index.setValues(values);
+
+    Assertions.assertEquals(4L, index.getValue(0L).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1L, index.getValue((long) column).getKey());
+    }
+    Assertions.assertEquals(1L << 40, index.getValue(33L).getKey());
+    Assertions.assertEquals(41, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(33L));
+  }
+
+  @Test
+  public void setValuesRepeatedColumnClearsThePreviousWideValue() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(7L, 1L << 10);
+
+    index.setValues(
+        Arrays.asList(
+            Pair.newPair(1L, 1L),
+            Pair.newPair(7L, 1L << 40),
+            Pair.newPair(7L, 3L),
+            Pair.newPair(8L, 1L << 41)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(3L, index.getValue(7L).getKey());
+    Assertions.assertEquals(1L << 41, index.getValue(8L).getKey());
+    Assertions.assertFalse(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(7L));
+  }
+
+  @Test
+  public void setValueClearsBitsAboveTheNewValue() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(1L, 1L << 40);
+    index.setValue(1L, 2L);
+
+    Assertions.assertEquals(2L, index.getValue(1L).getKey());
+    Assertions.assertEquals(41, index.bitCount());
   }
 
   @Test
