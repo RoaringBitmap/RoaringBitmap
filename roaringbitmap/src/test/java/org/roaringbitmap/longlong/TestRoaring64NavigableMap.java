@@ -2131,12 +2131,11 @@ public class TestRoaring64NavigableMap {
 
     {
       Roaring64NavigableMap result = Roaring64NavigableMap.and(x, y);
-      // The empty intersection bucket holds no value
+      // A shared high with no common values is not stored.
       assertEquals(new Roaring64NavigableMap(), result);
-
-      BitmapDataProvider singleBitmap = result.getHighToBitmap().values().iterator().next();
-      Assertions.assertTrue(singleBitmap instanceof RoaringBitmap);
-      Assertions.assertTrue(singleBitmap.isEmpty());
+      assertEquals(0, result.getHighToBitmap().size());
+      assertThrows(NoSuchElementException.class, result::first);
+      assertThrows(NoSuchElementException.class, result::last);
     }
   }
 
@@ -2517,6 +2516,57 @@ public class TestRoaring64NavigableMap {
       assertFalse(right.contains(99L));
       assertEquals(4L, union.getLongCardinality());
     }
+  }
+
+  @Test
+  public void staticOrKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L << 40);
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(left, right);
+    union.flip(1L);
+    assertFalse(union.contains(1L));
+    assertEquals(1, union.getHighToBitmap().size());
+    union.addLong(1L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, left));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, right));
+    assertTrue(union.contains(1L));
+    assertTrue(union.contains(1L << 40));
+    assertEquals(2L, union.getLongCardinality());
+  }
+
+  @Test
+  public void staticAndKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    left.addLong(2L);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L);
+    Roaring64NavigableMap inter = Roaring64NavigableMap.and(left, right);
+    inter.flip(1L);
+    inter.addLong(1L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(inter, left));
+    assertTrue(inter.contains(1L));
+    assertFalse(inter.contains(2L));
+  }
+
+  @Test
+  public void staticAndDropsEmptyBuckets() {
+    Roaring64NavigableMap left = Roaring64NavigableMap.bitmapOf(1L, 1L << 32);
+    Roaring64NavigableMap right = Roaring64NavigableMap.bitmapOf(2L, (1L << 32) | 3L);
+    Roaring64NavigableMap inter = Roaring64NavigableMap.and(left, right);
+    assertTrue(inter.isEmpty());
+    assertEquals(0, inter.getHighToBitmap().size());
+    assertThrows(NoSuchElementException.class, inter::first);
+    assertThrows(NoSuchElementException.class, inter::last);
+
+    right.addLong(1L);
+    Roaring64NavigableMap partial = Roaring64NavigableMap.and(left, right);
+    assertEquals(Roaring64NavigableMap.bitmapOf(1L), partial);
+    assertEquals(1, partial.getHighToBitmap().size());
+    assertEquals(1L, partial.first());
+    assertEquals(1L, partial.last());
   }
 
   @Test

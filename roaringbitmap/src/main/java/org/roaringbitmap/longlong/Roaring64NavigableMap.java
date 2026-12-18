@@ -887,7 +887,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap or(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2) {
       return x1;
     }
@@ -897,6 +896,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (x2 == null) {
       return x1;
     }
+    // Keep a shared bitmap implementation. A later add uses the supplier, and a
+    // RoaringBitmap bucket is not compatible with MutableRoaringBitmap buckets.
+    Roaring64NavigableMap result = resultWithSharedSupplier(x1, x2);
 
     // Union a shared high in one step. Clone only a bucket the other map does not have.
     // Lookup is by key, so signed and unsigned maps can be combined.
@@ -936,6 +938,18 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
     result.resetPerfHelpers();
     return result;
+  }
+
+  // Unsigned, like the no-arg constructor. Signedness of the inputs is left unchanged.
+  // Mixed implementations keep the default RoaringBitmap supplier.
+  private static Roaring64NavigableMap resultWithSharedSupplier(
+      Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
+    if (x1.supplier != null
+        && x2.supplier != null
+        && x1.supplier.getClass() == x2.supplier.getClass()) {
+      return new Roaring64NavigableMap(x1.supplier);
+    }
+    return new Roaring64NavigableMap();
   }
 
   /**
@@ -1142,13 +1156,14 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap and(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x2 == x1) {
       return x1;
     }
     if (x1 == null || x2 == null) {
-      return result;
+      return new Roaring64NavigableMap();
     }
+    // Same supplier rule as or: a bucket added later has to match the ones stored here.
+    Roaring64NavigableMap result = resultWithSharedSupplier(x1, x2);
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
     while (x1Iterator.hasNext()) {
@@ -1158,21 +1173,33 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
       BitmapDataProvider lowBitmap1 = e1.getValue();
       BitmapDataProvider lowBitmap2 = x2.getHighToBitmap().get(high);
-      if (lowBitmap2 != null) {
-        if (lowBitmap2 instanceof RoaringBitmap && lowBitmap1 instanceof RoaringBitmap) {
-          RoaringBitmap andResult =
-              RoaringBitmap.and((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andResult);
-        } else if (lowBitmap2 instanceof MutableRoaringBitmap
-            && lowBitmap1 instanceof MutableRoaringBitmap) {
-          MutableRoaringBitmap andResult =
-              MutableRoaringBitmap.and(
-                  (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andResult);
-        } else {
-          throw new UnsupportedOperationException(
-              ".and(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
+      if (lowBitmap2 == null) {
+        continue;
+      }
+      if (lowBitmap2 instanceof RoaringBitmap && lowBitmap1 instanceof RoaringBitmap) {
+        if (lowBitmap1.isEmpty() || lowBitmap2.isEmpty()) {
+          continue;
         }
+        RoaringBitmap andResult =
+            RoaringBitmap.and((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
+        // A shared high with no common values is not stored. last() would rescan it.
+        if (!andResult.isEmpty()) {
+          result.pushBitmapForHigh(high, andResult);
+        }
+      } else if (lowBitmap2 instanceof MutableRoaringBitmap
+          && lowBitmap1 instanceof MutableRoaringBitmap) {
+        if (lowBitmap1.isEmpty() || lowBitmap2.isEmpty()) {
+          continue;
+        }
+        MutableRoaringBitmap andResult =
+            MutableRoaringBitmap.and(
+                (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
+        if (!andResult.isEmpty()) {
+          result.pushBitmapForHigh(high, andResult);
+        }
+      } else {
+        throw new UnsupportedOperationException(
+            ".and(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
       }
     }
     result.resetPerfHelpers();
