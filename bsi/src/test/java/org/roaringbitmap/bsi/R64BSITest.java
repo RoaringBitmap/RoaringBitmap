@@ -154,6 +154,26 @@ public class R64BSITest {
   }
 
   @Test
+  public void removedExistenceClearsStaleSliceBits() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(6L, 4L);
+    index.getExistenceBitmap().removeLong(6L);
+    Roaring64BitmapSliceIndex copy = index.clone();
+
+    index.setValue(6L, 1L);
+    copy.setValue(6L, 1L);
+
+    Assertions.assertEquals(1L, index.getValue(6L).getKey());
+    Assertions.assertTrue(index.getValue(6L).getRight());
+    Assertions.assertEquals(1L, copy.getValue(6L).getKey());
+
+    index.setValue(8L, 1L << 40);
+    index.setValue(9L, 1L);
+    Assertions.assertEquals(1L << 40, index.getValue(8L).getKey());
+    Assertions.assertEquals(1L, index.getValue(9L).getKey());
+  }
+
+  @Test
   public void setValuesWideFirstRowDoesNotClearNewColumns() {
     Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
     List<Pair<Long, Long>> values = new ArrayList<>();

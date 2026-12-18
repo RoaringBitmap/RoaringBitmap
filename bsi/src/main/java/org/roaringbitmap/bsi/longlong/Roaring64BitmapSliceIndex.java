@@ -35,6 +35,9 @@ public class Roaring64BitmapSliceIndex {
    */
   private Roaring64Bitmap ebM;
 
+  // True after getExistenceBitmap() shares ebM with the caller.
+  private boolean existencePublished;
+
   private Boolean runOptimized = false;
 
   /**
@@ -157,6 +160,7 @@ public class Roaring64BitmapSliceIndex {
    * GetExistenceBitmap returns a pointer to the underlying existence bitmap of the BSI
    */
   public Roaring64Bitmap getExistenceBitmap() {
+    this.existencePublished = true;
     return this.ebM;
   }
 
@@ -185,6 +189,7 @@ public class Roaring64BitmapSliceIndex {
     this.minValue = 0;
     this.ebM = null;
     this.bA = null;
+    this.existencePublished = false;
   }
 
   public void serialize(DataOutput output) throws IOException {
@@ -285,29 +290,72 @@ public class Roaring64BitmapSliceIndex {
    * SetValue sets a value for a given columnID.
    */
   public void setValue(long columnId, long value) {
-    int populatedBits = this.bitCount();
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value, populatedBits);
+    setValueInternal(columnId, value, populatedSliceMask());
   }
 
-  private void setValueInternal(long columnId, long value, int populatedBits) {
-    // A column that is not stored yet only gains the bits of its value. remove()
-    // allocates a key even on a slice that does not hold that column.
-    boolean existed = this.ebM.contains(columnId);
-    int width = 64 - Long.numberOfLeadingZeros(value);
-    int limit = existed ? Math.max(width, populatedBits) : width;
-    int depth = this.bitCount();
-    if (limit > depth) {
-      limit = depth;
+  // Slices that never received a bit stay out of the mask. remove() allocates a key
+  // even when the slice does not hold the column.
+  private long populatedSliceMask() {
+    long mask = 0;
+    int depth = Math.min(this.bA.length, 64);
+    for (int i = 0; i < depth; i++) {
+      if (!this.bA[i].isEmpty()) {
+        mask |= 1L << i;
+      }
     }
-    for (int i = 0; i < limit; i += 1) {
-      if ((value & (1L << i)) > 0) {
+    return mask;
+  }
+
+  private long setValueInternal(long columnId, long value, long populated) {
+    int depth = this.bA.length;
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    if (width > depth) {
+      width = depth;
+    }
+    long added = 0;
+    for (int i = 0; i < width; i++) {
+      if (((value >>> i) & 1L) != 0) {
         this.bA[i].add(columnId);
-      } else if (existed && i < populatedBits) {
-        this.bA[i].remove(columnId);
+        added |= 1L << i;
+      }
+    }
+    // Clear a stored bit the new value drops. A column missing from ebM has clean
+    // slices unless the caller removed it from the shared existence bitmap.
+    long clearMask = populated & ~value;
+    boolean existed = false;
+    boolean repair = false;
+    boolean resolved = false;
+    if (clearMask != 0) {
+      existed = this.ebM.contains(columnId);
+      repair = !existed && this.existencePublished;
+      resolved = true;
+      long pending = clearMask;
+      while (pending != 0) {
+        int i = Long.numberOfTrailingZeros(pending);
+        if (i < depth && (existed || (repair && this.bA[i].contains(columnId)))) {
+          this.bA[i].remove(columnId);
+        }
+        pending &= pending - 1;
+      }
+    }
+    if (depth > 64) {
+      for (int i = 64; i < depth; i++) {
+        if (this.bA[i].isEmpty()) {
+          continue;
+        }
+        if (!resolved) {
+          existed = this.ebM.contains(columnId);
+          repair = !existed && this.existencePublished;
+          resolved = true;
+        }
+        if (existed || (repair && this.bA[i].contains(columnId))) {
+          this.bA[i].remove(columnId);
+        }
       }
     }
     this.ebM.add(columnId);
+    return populated | added;
   }
 
   private void ensureCapacityInternal(long minValue, long maxValue) {
@@ -348,17 +396,10 @@ public class Roaring64BitmapSliceIndex {
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).max().getAsLong();
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
-    // A new column only gains bits. A column already stored still clears bits
-    // written so far. A wide first row does not make later columns remove.
-    int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue, maxValue);
+    long populated = populatedSliceMask();
     for (Pair<Long, Long> pair : values) {
-      long value = pair.getValue();
-      setValueInternal(pair.getKey(), value, populatedBits);
-      int bits = 64 - Long.numberOfLeadingZeros(value);
-      if (bits > populatedBits) {
-        populatedBits = bits;
-      }
+      populated = setValueInternal(pair.getKey(), pair.getValue(), populated);
     }
   }
 
@@ -409,6 +450,7 @@ public class Roaring64BitmapSliceIndex {
     }
     bitSliceIndex.bA = cloneBA;
     bitSliceIndex.runOptimized = this.runOptimized;
+    bitSliceIndex.existencePublished = this.existencePublished;
 
     return bitSliceIndex;
   }
