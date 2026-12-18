@@ -57,8 +57,9 @@ enum RunCounter {
    * Counts run starts with a SWAR popcount in general purpose registers. On aarch64, C2 compiles
    * {@link Long#bitCount(long)} to a round trip through a vector register ({@code mov v.d[0], x;
    * cnt; addv; mov x, v.d[0]}) whose insert depends on the register's previous value, so
-   * consecutive popcounts serialise on that register; this avoids it. Empty and full words, which
-   * start no runs and at most one, are counted without the popcount.
+   * consecutive popcounts serialise on that register; this avoids it. Blocks of 8 empty or 8 full
+   * words are counted without the popcount, checked once per block rather than per word, so that
+   * a mix of empty, full and other words doesn't cost a mispredicted branch per word.
    */
   SWAR {
     @Override
@@ -67,21 +68,29 @@ enum RunCounter {
       int numRuns = 0;
       long carry = 0; // top bit of the previous word
       for (int i = 0; i + 8 <= b.length; i += 8) {
+        long w0 = b[i];
+        long w1 = b[i + 1];
+        long w2 = b[i + 2];
+        long w3 = b[i + 3];
+        long w4 = b[i + 4];
+        long w5 = b[i + 5];
+        long w6 = b[i + 6];
+        long w7 = b[i + 7];
+        if ((w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7) == 0) {
+          // no run starts in the block, and none continues into the next block
+          carry = 0;
+          continue;
+        }
+        if ((w0 & w1 & w2 & w3 & w4 & w5 & w6 & w7) == 0xFFFF_FFFF_FFFF_FFFFL) {
+          // one run starts at the block's first bit, unless it continues from the previous block
+          numRuns += (int) (carry ^ 1);
+          carry = 1;
+          continue;
+        }
         // byte counts of 8 words are summed (at most 64 per byte) before a horizontal sum
         long acc = 0;
         for (int j = i; j < i + 8; j++) {
           long w = b[j];
-          if (w == 0) {
-            // no run starts here, and none continues into the next word
-            carry = 0;
-            continue;
-          }
-          if (w == 0xFFFF_FFFF_FFFF_FFFFL) {
-            // one run starts at bit 0, unless it continues from the previous word
-            acc += carry ^ 1;
-            carry = 1;
-            continue;
-          }
           long x = w & ~((w << 1) | carry);
           carry = w >>> 63;
           x = x - ((x >>> 1) & 0x5555555555555555L);

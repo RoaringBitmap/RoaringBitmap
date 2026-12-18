@@ -48,6 +48,17 @@ public class RunCounterTest {
       }
       bitmaps.add(mixed);
     }
+    // whole blocks of 8 empty or 8 full words next to each other and to blocks of mixed words
+    for (int i = 0; i < 10; i++) {
+      long[] blocks = new long[WORDS];
+      for (int block = 0; block < WORDS; block += 8) {
+        int kind = random.nextInt(3);
+        for (int j = block; j < block + 8; j++) {
+          blocks[j] = kind == 0 ? 0L : kind == 1 ? -1L : words[random.nextInt(words.length)];
+        }
+      }
+      bitmaps.add(blocks);
+    }
     for (int i = 0; i < 20; i++) {
       long[] nearlyFull = new long[WORDS];
       Arrays.fill(nearlyFull, -1L);
