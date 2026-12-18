@@ -1365,6 +1365,81 @@ public class TestBitmapContainer {
     consumer10.assertAllPresent();
   }
 
+  @Test
+  public void forAllUntilWithNegativeOffsetStopsAtEndValue() {
+    BitmapContainer fullWord = new BitmapContainer();
+    fullWord.iadd(0, 64);
+    int[] consumed = new int[1];
+    int[] from = new int[1];
+    int[] to = new int[1];
+    fullWord.forAllUntil(
+        -32,
+        (char) 16,
+        new RelativeRangeConsumer() {
+          @Override
+          public void acceptPresent(int relativePos) {
+            consumed[0]++;
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            consumed[0]++;
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            consumed[0] += relativeTo - relativeFrom;
+            from[0] = relativeFrom;
+            to[0] = relativeTo;
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            consumed[0] += relativeTo - relativeFrom;
+          }
+        });
+    assertEquals(16, consumed[0]);
+    assertEquals(-32, from[0]);
+    assertEquals(-16, to[0]);
+
+    BitmapContainer sparse = new BitmapContainer();
+    sparse.add((char) 0);
+    sparse.add((char) 10);
+    sparse.add((char) 20);
+    ArrayList<Integer> present = new ArrayList<>();
+    int[] total = new int[1];
+    sparse.forAllUntil(
+        -32,
+        (char) 16,
+        new RelativeRangeConsumer() {
+          @Override
+          public void acceptPresent(int relativePos) {
+            present.add(relativePos);
+            total[0]++;
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            total[0]++;
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            for (int i = relativeFrom; i < relativeTo; i++) {
+              present.add(i);
+            }
+            total[0] += relativeTo - relativeFrom;
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            total[0] += relativeTo - relativeFrom;
+          }
+        });
+    assertEquals(Arrays.asList(-32, -22), present);
+    assertEquals(16, total[0]);
+  }
+
   private static long[] evenBits() {
     long[] bitmap = new long[1 << 10];
     Arrays.fill(bitmap, 0x5555555555555555L);
