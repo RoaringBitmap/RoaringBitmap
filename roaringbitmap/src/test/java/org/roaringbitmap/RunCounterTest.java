@@ -39,6 +39,15 @@ public class RunCounterTest {
       boundaries[i] = i % 3 == 0 ? 0x8000000000000001L : (i % 3 == 1 ? 1L : 0L);
     }
     bitmaps.add(boundaries);
+    // empty and full words next to each other and to words with the top or bottom bit set
+    long[] words = {0L, -1L, 0x8000000000000000L, 1L, 0x7FFFFFFFFFFFFFFFL, 0xFFFFFFFFFFFFFFFEL};
+    for (int i = 0; i < 10; i++) {
+      long[] mixed = new long[WORDS];
+      for (int j = 0; j < WORDS; j++) {
+        mixed[j] = random.nextInt(4) == 0 ? random.nextLong() : words[random.nextInt(words.length)];
+      }
+      bitmaps.add(mixed);
+    }
     for (int i = 0; i < 20; i++) {
       long[] nearlyFull = new long[WORDS];
       Arrays.fill(nearlyFull, -1L);
