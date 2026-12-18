@@ -2722,4 +2722,46 @@ public class TestRoaring64NavigableMap {
       }
     }
   }
+
+  @Test
+  public void rankDuringIterationKeepsLaterEmptyBuckets() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(true, true);
+    map.addLong(1L);
+    map.addLong((2L << 32) | 3L);
+    map.addLong(5L << 32);
+    map.flip(5L << 32);
+    assertTrue(map.getHighToBitmap().containsKey(5));
+    LongIterator it = map.getLongIterator();
+    long rank = 0;
+    while (it.hasNext()) {
+      long value = it.next();
+      rank++;
+      assertEquals(rank, map.rankLong(value));
+    }
+    assertEquals(2L, rank);
+    assertEquals(2L, map.getLongCardinality());
+    assertEquals(1L, map.select(0));
+    assertEquals((2L << 32) | 3L, map.select(1));
+  }
+
+  @Test
+  public void ranksAfterLazyOrFollowTheValues() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(true, true);
+    Roaring64NavigableMap extra = new Roaring64NavigableMap(true, true);
+    for (int i = 0; i < 80; i++) {
+      map.addLong(((long) i) << 32 | 1L);
+      extra.addLong(((long) i) << 32 | 2L);
+    }
+    map.naivelazyor(extra);
+    map.repairAfterLazy();
+    long rank = 0;
+    LongIterator it = map.getLongIterator();
+    while (it.hasNext()) {
+      long value = it.next();
+      rank++;
+      assertEquals(rank, map.rankLong(value));
+    }
+    assertEquals(160L, rank);
+    assertEquals(160L, map.getLongCardinality());
+  }
 }

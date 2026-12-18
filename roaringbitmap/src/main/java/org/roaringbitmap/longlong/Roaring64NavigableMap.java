@@ -111,6 +111,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // The tail is unused. Searching or rewriting it makes each invalidation scan the whole cache.
   private transient int sortedHighsValid = 0;
 
+  // Read ahead only while the requested high keeps moving forward. An update
+  // drops the prefix and this growth with it.
+  private transient int previousEnsuredHigh = 0;
+  private transient boolean hasPreviousEnsuredHigh = false;
+  private transient int cumulativeBatch = 0;
+
   // We guess consecutive .addLong will be on proximate longs: we remember the bitmap attached to
   // this bucket in order to skip the indirection
   private transient Map.Entry<Integer, BitmapDataProvider> latestAddedHigh = null;
@@ -202,6 +208,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     sortedCumulatedCardinality = new long[0];
     sortedHighs = new int[0];
     sortedHighsValid = 0;
+    previousEnsuredHigh = 0;
+    hasPreviousEnsuredHigh = false;
+    cumulativeBatch = 0;
 
     latestAddedHigh = null;
     pendingLazyOr = false;
@@ -299,6 +308,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
     }
     allValid = false;
+    // The next rank is not a continuation of the previous scan.
+    hasPreviousEnsuredHigh = false;
+    cumulativeBatch = 0;
   }
 
   private int compare(int x, int y) {
@@ -605,13 +617,21 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           highToBitmap.tailMap(firstHighNotValid, true);
 
       // sortedHighsValid is the number of cached highs below this boundary.
-      // Counting the tail walks every later bucket. One rank used to stop at the
-      // requested high, so the next rank searched the tree again. Extend a small
-      // batch past that high. The next ranks then hit the valid prefix.
+      // A repeated rank of the same early high must not walk buckets past it.
+      // Once ranks move forward, extend a small batch so the next one hits the
+      // prefix. Growth resets when that prefix is invalidated.
+      boolean forward = hasPreviousEnsuredHigh && compare(high, previousEnsuredHigh) > 0;
+      int batch = 0;
+      if (forward) {
+        if (cumulativeBatch < 32) {
+          cumulativeBatch = 32;
+        }
+        batch = cumulativeBatch;
+      }
       int indexOk = sortedHighsValid;
-      final int batch = 32;
       int extra = 0;
       boolean past = false;
+      boolean filledBatch = false;
 
       Iterator<Entry<Integer, BitmapDataProvider>> it = tailMap.entrySet().iterator();
       while (it.hasNext()) {
@@ -621,7 +641,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         if (!past && compare(currentHigh, high) > 0) {
           past = true;
         }
+        // An empty bucket past the requested high is left for a full traversal.
+        // Removing it here mutates the map under a caller's iterator.
+        if (past && e.getValue().isEmpty()) {
+          break;
+        }
         if (past && extra >= batch) {
+          if (batch > 0) {
+            filledBatch = true;
+          }
           break;
         } else if (e.getValue().isEmpty()) {
           // highToBitmap cannot be modified as we iterate over it
@@ -640,6 +668,11 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           }
         }
       }
+      if (filledBatch && cumulativeBatch < 256) {
+        cumulativeBatch *= 2;
+      }
+      previousEnsuredHigh = high;
+      hasPreviousEnsuredHigh = true;
 
       if (highToBitmap.isEmpty() || indexOk == highToBitmap.size()) {
         // We have compute all cardinalities
