@@ -3293,4 +3293,76 @@ public class TestRoaring64NavigableMap {
     assertNotEquals(right, left);
   }
 
+  @Test
+  public void orWithEmptyDefaultMapKeepsTheMutableSupplier() {
+    Roaring64NavigableMap empty = new Roaring64NavigableMap();
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long value = (3L << 32) | 1L;
+    mutable.addLong(value);
+    for (Roaring64NavigableMap union :
+        new Roaring64NavigableMap[] {
+          Roaring64NavigableMap.or(empty, mutable), Roaring64NavigableMap.or(mutable, empty)
+        }) {
+      assertEquals(1L, union.getLongCardinality());
+      union.flip(value);
+      assertEquals(0L, union.getLongCardinality());
+      union.flip(value);
+      assertEquals(1L, Roaring64NavigableMap.andCardinality(union, mutable));
+      assertTrue(union.contains(value));
+    }
+  }
+
+  @Test
+  public void andCardinalitySkipsALongPrefixOfTheSmallerMap() {
+    Roaring64NavigableMap small = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    for (int i = 0; i < 80; i++) {
+      small.addLong(((long) i) << 32);
+    }
+    long match = 1000L << 32;
+    small.addLong(match | 7L);
+    for (int i = 200; i < 5000; i++) {
+      large.addLong(((long) i) << 32);
+    }
+    large.addLong(match | 7L);
+    large.addLong(match | 8L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(small, large));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void orOfNonnegativeMixedSignednessMatchesInPlaceOr() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int i = 0; i < 100; i++) {
+      signed.addLong(((long) i) << 32 | 1L);
+      unsigned.addLong(((long) (i + 50)) << 32 | 2L);
+    }
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(signed, unsigned);
+    Roaring64NavigableMap expected = new Roaring64NavigableMap(false);
+    expected.or(signed);
+    expected.or(unsigned);
+    assertEquals(expected, union);
+    assertEquals(expected.getLongCardinality(), union.getLongCardinality());
+  }
+
+  @Test
+  public void andCardinalitySplitsOffATrailingNegativeHigh() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int i = 0; i < 200; i++) {
+      long value = ((long) i) << 32 | 4L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    unsigned.addLong(0xFFFFFFFF00000000L | 9L);
+    assertEquals(200L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(200L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+
+    signed.addLong(-2L);
+    unsigned.addLong(-4L);
+    assertEquals(200L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    signed.addLong(-4L);
+    assertEquals(201L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+  }
 }
