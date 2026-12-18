@@ -2229,6 +2229,50 @@ public class TestRoaring64NavigableMap {
     assertEquals(1L, Roaring64NavigableMap.andCardinality(intersection, left));
   }
 
+  // In-place or clones the mutable bucket into a default map. Flipping the value
+  // off deletes that bucket; flipping it back on has to rebuild a mutable one.
+  @Test
+  public void flipRestoresMutableBucketImportedIntoEmptyMap() {
+    Roaring64NavigableMap dest = new Roaring64NavigableMap();
+    Roaring64NavigableMap src = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    src.addLong(7L);
+    src.addLong(1L << 32);
+    dest.or(src);
+    dest.flip(7L);
+    dest.flip(7L);
+
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(dest, src));
+    for (BitmapDataProvider bitmap : dest.getHighToBitmap().values()) {
+      assertTrue(bitmap instanceof MutableRoaringBitmap);
+    }
+
+    dest.clear();
+    dest.addLong(7L);
+    assertTrue(dest.getHighToBitmap().values().iterator().next() instanceof RoaringBitmap);
+  }
+
+  @Test
+  public void flipRestoresMutableBucketImportedBesideRoaringHigh() {
+    Roaring64NavigableMap dest = new Roaring64NavigableMap();
+    dest.addLong(1L);
+    Roaring64NavigableMap src = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long imported = 1L << 32;
+    long importedAgain = 1L << 40;
+    src.addLong(imported);
+    src.addLong(importedAgain);
+    dest.or(src);
+    dest.flip(imported);
+    dest.flip(importedAgain);
+    dest.flip(imported);
+    dest.flip(importedAgain);
+
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(dest, src));
+    assertTrue(dest.getHighToBitmap().get(0) instanceof RoaringBitmap);
+    assertTrue(dest.getHighToBitmap().get(1) instanceof MutableRoaringBitmap);
+    assertTrue(dest.getHighToBitmap().get(256) instanceof MutableRoaringBitmap);
+    assertEquals(3L, dest.getLongCardinality());
+  }
+
   private static void assertSameAsFreshMap(
       BitmapDataProviderSupplier supplier, Roaring64NavigableMap actual, long... values) {
     Roaring64NavigableMap fresh = new Roaring64NavigableMap(supplier);

@@ -14,6 +14,7 @@ import org.roaringbitmap.RoaringBitmapSupplier;
 import org.roaringbitmap.Util;
 import org.roaringbitmap.buffer.MutableRoaringBitmap;
 import org.roaringbitmap.buffer.MutableRoaringBitmapPrivate;
+import org.roaringbitmap.buffer.MutableRoaringBitmapSupplier;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -29,6 +30,7 @@ import java.io.UnsupportedEncodingException;
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -90,6 +92,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   private boolean signedLongs = false;
 
   private transient BitmapDataProviderSupplier supplier;
+
+  // The supplier passed to the constructor. clear() restores it after an imported
+  // bitmap class has taken over new buckets.
+  private transient BitmapDataProviderSupplier constructedSupplier;
+
+  // Buckets whose class is not the one supplier.newEmpty() returns.
+  private transient int bucketsOfOtherClass;
+
+  // Highs removed while the map still holds the other bitmap class. The next bucket
+  // at that high has to use the class that was imported, or andCardinality throws.
+  private transient Map<Integer, Class<? extends BitmapDataProvider>> removedBitmapClass;
+
+  private transient Class<? extends BitmapDataProvider> suppliedBitmapClass;
+  private transient boolean suppliedBitmapClassKnown;
 
   // By default, we cache cardinalities
   private transient boolean doCacheCardinalities = true;
@@ -182,6 +198,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       boolean signedLongs, boolean cacheCardinalities, BitmapDataProviderSupplier supplier) {
     this.signedLongs = signedLongs;
     this.supplier = supplier;
+    this.constructedSupplier = supplier;
 
     if (signedLongs) {
       highToBitmap = new TreeMap<>();
@@ -253,7 +270,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     } else {
       bitmap = highToBitmap.get(high);
       if (bitmap == null) {
-        bitmap = newRoaringBitmap();
+        bitmap = newRoaringBitmap(high);
         pushBitmapForHigh(high, bitmap);
       }
       latestAddedHigh = new AbstractMap.SimpleImmutableEntry<>(high, bitmap);
@@ -281,12 +298,108 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     return supplier.newEmpty();
   }
 
+  // A high that was imported from the other bitmap class comes back as that class.
+  private BitmapDataProvider newRoaringBitmap(int high) {
+    if (removedBitmapClass != null) {
+      Class<? extends BitmapDataProvider> remembered = removedBitmapClass.remove(high);
+      if (removedBitmapClass.isEmpty()) {
+        removedBitmapClass = null;
+      }
+      if (remembered != null) {
+        return emptyBitmap(remembered);
+      }
+    }
+    return newRoaringBitmap();
+  }
+
+  private static BitmapDataProvider emptyBitmap(Class<? extends BitmapDataProvider> bitmapClass) {
+    if (bitmapClass == MutableRoaringBitmap.class) {
+      return new MutableRoaringBitmap();
+    }
+    return new RoaringBitmap();
+  }
+
   // An emptied bucket holds no value: remove it, as first(), last() and others expect none.
   private void removeIfEmpty(Integer high, BitmapDataProvider lowBitmap) {
     if (lowBitmap.isEmpty()) {
       highToBitmap.remove(high);
-      forgetBucket();
+      dropHigh(high, lowBitmap);
     }
+  }
+
+  // in-place or can clone the other implementation into this map. Later adds have to
+  // keep that class, including when a RoaringBitmap high is still present.
+  private void dropHigh(Integer high, BitmapDataProvider bitmap) {
+    boolean otherClass = bitmap != null && !produces(bitmap.getClass());
+    if (otherClass && bucketsOfOtherClass > 0) {
+      bucketsOfOtherClass--;
+    }
+    forgetBucket();
+    if (nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs && bucketsOfOtherClass > 0) {
+      adoptFromRemaining();
+      return;
+    }
+    if (!otherClass) {
+      return;
+    }
+    if (nonEmptyHighs == 0) {
+      adopt(bitmap.getClass());
+    } else {
+      rememberRemovedClass(high, bitmap.getClass());
+    }
+  }
+
+  private void rememberRemovedClass(
+      Integer high, Class<? extends BitmapDataProvider> bitmapClass) {
+    if (bitmapClass != RoaringBitmap.class && bitmapClass != MutableRoaringBitmap.class) {
+      return;
+    }
+    if (removedBitmapClass == null) {
+      removedBitmapClass = new HashMap<>();
+    }
+    removedBitmapClass.put(high, bitmapClass);
+  }
+
+  private void adoptFromRemaining() {
+    for (BitmapDataProvider bitmap : highToBitmap.values()) {
+      if (!bitmap.isEmpty() && !produces(bitmap.getClass())) {
+        adopt(bitmap.getClass());
+        return;
+      }
+    }
+  }
+
+  private void adopt(Class<? extends BitmapDataProvider> bitmapClass) {
+    if (bitmapClass == MutableRoaringBitmap.class) {
+      supplier = new MutableRoaringBitmapSupplier();
+    } else if (bitmapClass == RoaringBitmap.class) {
+      supplier = new RoaringBitmapSupplier();
+    } else {
+      return;
+    }
+    suppliedBitmapClass = bitmapClass;
+    suppliedBitmapClassKnown = true;
+    bucketsOfOtherClass = 0;
+    removedBitmapClass = null;
+  }
+
+  private boolean produces(Class<? extends BitmapDataProvider> bitmapClass) {
+    return bitmapClass == suppliedBitmapClass();
+  }
+
+  private Class<? extends BitmapDataProvider> suppliedBitmapClass() {
+    if (!suppliedBitmapClassKnown) {
+      suppliedBitmapClassKnown = true;
+      if (supplier instanceof RoaringBitmapSupplier) {
+        suppliedBitmapClass = RoaringBitmap.class;
+      } else if (supplier instanceof MutableRoaringBitmapSupplier) {
+        suppliedBitmapClass = MutableRoaringBitmap.class;
+      } else if (supplier != null) {
+        BitmapDataProvider empty = supplier.newEmpty();
+        suppliedBitmapClass = empty == null ? null : empty.getClass();
+      }
+    }
+    return suppliedBitmapClass;
   }
 
   // The bucket was counted in pushBitmapForHigh. An empty bucket inserted from outside
@@ -328,6 +441,19 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     BitmapDataProvider previous = highToBitmap.put(high, bitmap);
     assert previous == null : "Should push only not-existing high";
     nonEmptyHighs++;
+    if (removedBitmapClass != null) {
+      removedBitmapClass.remove(high);
+      if (removedBitmapClass.isEmpty()) {
+        removedBitmapClass = null;
+      }
+    }
+    // Every bucket is the imported class: later adds use it, so a restored high matches.
+    if (!produces(bitmap.getClass())) {
+      bucketsOfOtherClass++;
+      if (bucketsOfOtherClass == nonEmptyHighs) {
+        adopt(bitmap.getClass());
+      }
+    }
   }
 
   private int low(long id) {
@@ -1234,7 +1360,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       if (lowBitmap2 == null) {
         // None of given high values are present in x2
         thisIterator.remove();
-        forgetBucket();
+        dropHigh(high, e1.getValue());
       } else {
         BitmapDataProvider lowBitmap1 = e1.getValue();
 
@@ -1249,7 +1375,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         }
         if (lowBitmap1.isEmpty()) {
           thisIterator.remove();
-          forgetBucket();
+          dropHigh(high, lowBitmap1);
         }
       }
 
@@ -1586,7 +1712,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         }
         if (lowBitmap1.isEmpty()) {
           thisIterator.remove();
-          forgetBucket();
+          dropHigh(high, lowBitmap1);
         }
       }
 
@@ -2137,6 +2263,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   public void clear() {
     this.highToBitmap.clear();
     nonEmptyHighs = 0;
+    bucketsOfOtherClass = 0;
+    removedBitmapClass = null;
+    supplier = constructedSupplier;
+    suppliedBitmapClassKnown = false;
     resetPerfHelpers();
   }
 
@@ -2247,7 +2377,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         // Initialize the bitmap only if there is access data to write
         BitmapDataProvider bitmap = highToBitmap.get(high);
         if (bitmap == null) {
-          bitmap = newRoaringBitmap();
+          bitmap = newRoaringBitmap(high);
           pushBitmapForHigh(high, bitmap);
         }
 
