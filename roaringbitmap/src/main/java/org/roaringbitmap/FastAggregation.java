@@ -399,10 +399,10 @@ public final class FastAggregation {
   }
 
   // A bitmap container is 1024 words. Spare words are not part of it.
-  private static long[] exactBitmapBuffer(long[] buffer) {
-    long[] exact = buffer.length == 1024 ? buffer : new long[1024];
-    Arrays.fill(exact, -1L);
-    return exact;
+  // Reuse an exact caller buffer. Any other length gets one 1024-word workspace
+  // for the whole call, refilled for each key.
+  private static long[] bitmapWorkspace(long[] buffer) {
+    return buffer.length == 1024 ? buffer : new long[1024];
   }
 
   /**
@@ -433,10 +433,12 @@ public final class FastAggregation {
     }
 
     RoaringArray array = new RoaringArray(keys, new Container[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       Container[] slice = containers[i];
-      Container tmp = new BitmapContainer(exactBitmapBuffer(words), -1);
+      Arrays.fill(bitmapWords, -1L);
+      Container tmp = new BitmapContainer(bitmapWords, -1);
       for (Container container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -547,10 +549,12 @@ public final class FastAggregation {
     int numContainers = keys.length;
 
     RoaringArray array = new RoaringArray(keys, new Container[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       char MatchingKey = keys[i];
-      Container tmp = new BitmapContainer(exactBitmapBuffer(words), -1);
+      Arrays.fill(bitmapWords, -1L);
+      Container tmp = new BitmapContainer(bitmapWords, -1);
       for (RoaringBitmap bitmap : bitmaps) {
         int idx = bitmap.highLowContainer.getIndex(MatchingKey);
         Container container = bitmap.highLowContainer.getContainerAtIndex(idx);

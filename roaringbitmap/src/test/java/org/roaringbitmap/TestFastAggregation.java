@@ -104,6 +104,27 @@ public class TestFastAggregation {
     assertEquals(left, result);
   }
 
+  // One workspace is refilled for every shared key, including a buffer that is not 1024 words.
+  @Test
+  public void workShyAndReusesWorkspaceAcrossKeys() {
+    RoaringBitmap[] bitmaps = new RoaringBitmap[4];
+    for (int i = 0; i < bitmaps.length; i++) {
+      bitmaps[i] = new RoaringBitmap();
+      bitmaps[i].add(0L, 4096L);
+    }
+    for (int key = 1; key < 32; key++) {
+      int value = key << 16;
+      for (RoaringBitmap bitmap : bitmaps) {
+        bitmap.add(value);
+      }
+    }
+    RoaringBitmap expected = FastAggregation.naive_and(bitmaps);
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1024], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1024], bitmaps));
+  }
+
   @Test
   public void testAndWithIterator() {
     final RoaringBitmap b1 = RoaringBitmap.bitmapOf(1, 2);

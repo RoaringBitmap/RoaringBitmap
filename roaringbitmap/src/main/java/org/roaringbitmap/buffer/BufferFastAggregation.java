@@ -463,10 +463,10 @@ public final class BufferFastAggregation {
   }
 
   // A bitmap container is 1024 words. Spare words are not part of it.
-  private static LongBuffer exactBitmapBuffer(long[] buffer) {
-    long[] exact = buffer.length == 1024 ? buffer : new long[1024];
-    Arrays.fill(exact, -1L);
-    return LongBuffer.wrap(exact);
+  // Reuse an exact caller buffer. Any other length gets one 1024-word workspace
+  // for the whole call, refilled for each key.
+  private static long[] bitmapWorkspace(long[] buffer) {
+    return buffer.length == 1024 ? buffer : new long[1024];
   }
 
   /**
@@ -500,9 +500,12 @@ public final class BufferFastAggregation {
 
     MutableRoaringArray array =
         new MutableRoaringArray(keys, new MappeableContainer[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
+    LongBuffer bitmapBuffer = LongBuffer.wrap(bitmapWords);
     for (int i = 0; i < numContainers; ++i) {
       MappeableContainer[] slice = containers[i];
-      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
+      Arrays.fill(bitmapWords, -1L);
+      MappeableContainer tmp = new MappeableBitmapContainer(bitmapBuffer, -1);
       for (MappeableContainer container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -576,10 +579,13 @@ public final class BufferFastAggregation {
 
     MutableRoaringArray array =
         new MutableRoaringArray(keys, new MappeableContainer[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
+    LongBuffer bitmapBuffer = LongBuffer.wrap(bitmapWords);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       MappeableContainer[] slice = containers[i];
-      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
+      Arrays.fill(bitmapWords, -1L);
+      MappeableContainer tmp = new MappeableBitmapContainer(bitmapBuffer, -1);
       for (MappeableContainer container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -694,10 +700,13 @@ public final class BufferFastAggregation {
 
     MutableRoaringArray array =
         new MutableRoaringArray(keys, new MappeableContainer[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
+    LongBuffer bitmapBuffer = LongBuffer.wrap(bitmapWords);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       char MatchingKey = keys[i];
-      MappeableContainer tmp = new MappeableBitmapContainer(exactBitmapBuffer(words), -1);
+      Arrays.fill(bitmapWords, -1L);
+      MappeableContainer tmp = new MappeableBitmapContainer(bitmapBuffer, -1);
       for (ImmutableRoaringBitmap bitmap : bitmaps) {
         int idx = bitmap.highLowContainer.getIndex(MatchingKey);
         MappeableContainer container = bitmap.highLowContainer.getContainerAtIndex(idx);
