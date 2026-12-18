@@ -93,6 +93,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // Prevent recomputing all cardinalities when requesting consecutive ranks
   private transient int firstHighNotValid = highestHigh() + 1;
 
+  // Earliest high touched by naivelazyor since the last repairAfterLazy.
+  // A later union must not move this forward, and repair must drop a cache that
+  // was rebuilt from buckets whose cardinalities were still lazy.
+  private transient boolean pendingLazyOr = false;
+  private transient int pendingLazyOrHigh;
+
   // This boolean needs firstHighNotValid == Integer.MAX_VALUE to be allowed to be true
   // If false, it means nearly all cumulated cardinalities are valid, except high=Integer.MAX_VALUE
   // If true, it means all cumulated cardinalities are valid, even high=Integer.MAX_VALUE
@@ -194,6 +200,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     sortedHighs = new int[0];
 
     latestAddedHigh = null;
+    pendingLazyOr = false;
   }
 
   // Package-friendly: for the sake of unit-testing
@@ -782,6 +789,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (this == x2) {
       return;
     }
+    boolean touched = false;
+    int earliestTouched = 0;
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
       Integer high = e2.getKey();
@@ -816,6 +825,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
                 + " and "
                 + getClassName(lowBitmap2));
       }
+
+      // The other map may use the opposite signedness, so its iteration order is not
+      // this map's order. Keep the earliest high in receiver order.
+      if (!touched || compare(high, earliestTouched) < 0) {
+        earliestTouched = high;
+      }
+      touched = true;
+    }
+    if (touched && doCacheCardinalities) {
+      if (!pendingLazyOr || compare(earliestTouched, pendingLazyOrHigh) < 0) {
+        pendingLazyOrHigh = earliestTouched;
+      }
+      pendingLazyOr = true;
+      invalidateAboveHigh(pendingLazyOrHigh);
     }
   }
 
@@ -1531,9 +1554,11 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".repairAfterLazy is not supported for " + lowBitmap.getClass());
       }
     }
-    // naivelazyor changed bucket cardinalities and left the prefix cache in place.
-    if (doCacheCardinalities && !highToBitmap.isEmpty()) {
-      invalidateAboveHigh(highToBitmap.firstKey());
+    // A query between the union and this repair may have cached the lazy sums.
+    // Drop that same range again. An invalid boundary that is already earlier stays.
+    if (pendingLazyOr) {
+      invalidateAboveHigh(pendingLazyOrHigh);
+      pendingLazyOr = false;
     }
   }
 

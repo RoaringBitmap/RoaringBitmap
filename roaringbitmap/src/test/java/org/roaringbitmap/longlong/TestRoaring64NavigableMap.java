@@ -1905,6 +1905,101 @@ public class TestRoaring64NavigableMap {
     assertEquals(2L << 32, left.select(3));
   }
 
+  @Test
+  public void lazyOrIntoLastBucketKeepsEarlierPrefix() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    int buckets = 8;
+    for (int high = 0; high < buckets; high++) {
+      map.addLong(((long) high) << 32);
+    }
+    assertEquals(buckets, map.getLongCardinality());
+
+    Roaring64NavigableMap last = new Roaring64NavigableMap();
+    last.addLong((((long) buckets - 1) << 32) | 1L);
+    map.naivelazyor(last);
+    assertEquals(buckets - 1, map.getLowestInvalidHigh());
+    // Reading here rebuilds from the lazy container. Repair must drop that sum.
+    map.getLongCardinality();
+
+    map.repairAfterLazy();
+    assertEquals(buckets - 1, map.getLowestInvalidHigh());
+    assertEquals(buckets + 1L, map.getLongCardinality());
+    assertEquals(1L, map.rankLong(0L));
+    assertEquals((((long) buckets - 1) << 32) | 1L, map.select(buckets));
+  }
+
+  @Test
+  public void successiveLazyOrKeepsTheEarliestHigh() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    for (int high = 0; high < 6; high++) {
+      map.addLong(((long) high) << 32);
+    }
+    assertEquals(6L, map.getLongCardinality());
+
+    Roaring64NavigableMap late = new Roaring64NavigableMap();
+    late.addLong((5L << 32) | 1L);
+    map.naivelazyor(late);
+    assertEquals(5, map.getLowestInvalidHigh());
+
+    Roaring64NavigableMap earlier = new Roaring64NavigableMap();
+    earlier.addLong((2L << 32) | 1L);
+    map.naivelazyor(earlier);
+    assertEquals(2, map.getLowestInvalidHigh());
+
+    // A later union must not move the boundary forward.
+    map.naivelazyor(late);
+    assertEquals(2, map.getLowestInvalidHigh());
+    map.repairAfterLazy();
+    assertEquals(2, map.getLowestInvalidHigh());
+    assertEquals(8L, map.getLongCardinality());
+    assertEquals(3L, map.rankLong(2L << 32));
+    assertEquals((2L << 32) | 1L, map.select(3));
+
+    // A removal that already invalidated an earlier bucket stays earlier.
+    map.getLongCardinality();
+    map.removeLong(1L << 32);
+    assertEquals(1, map.getLowestInvalidHigh());
+    map.naivelazyor(late);
+    assertEquals(1, map.getLowestInvalidHigh());
+    map.repairAfterLazy();
+    assertEquals(7L, map.getLongCardinality());
+  }
+
+  @Test
+  public void lazyOrInvalidatesInReceiverOrder() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    signed.addLong(-1L);
+    signed.addLong(0L);
+    signed.addLong(1L << 32);
+    assertEquals(3L, signed.getLongCardinality());
+
+    Roaring64NavigableMap signedLast = new Roaring64NavigableMap(true);
+    signedLast.addLong((1L << 32) | 4L);
+    signed.naivelazyor(signedLast);
+    assertEquals(1, signed.getLowestInvalidHigh());
+    signed.repairAfterLazy();
+    assertEquals(4L, signed.getLongCardinality());
+    assertEquals(-1L, signed.select(0));
+
+    // Unsigned receiver. The other map is signed, so it yields the high -1 bucket first.
+    Roaring64NavigableMap map = new Roaring64NavigableMap(false);
+    map.addLong(0L);
+    map.addLong(1L << 32);
+    map.addLong(2L << 32);
+    map.addLong(-1L);
+    assertEquals(4L, map.getLongCardinality());
+
+    Roaring64NavigableMap other = new Roaring64NavigableMap(true);
+    other.addLong(-2L);
+    other.addLong((2L << 32) | 1L);
+    map.naivelazyor(other);
+    assertEquals(2, map.getLowestInvalidHigh());
+    map.repairAfterLazy();
+    assertEquals(6L, map.getLongCardinality());
+    assertEquals(2L, map.rankLong(1L << 32));
+    assertEquals(4L, map.rankLong((2L << 32) | 1L));
+  }
+
   // https://github.com/RoaringBitmap/RoaringBitmap/issues/528
   @Test
   public void testAnd_ImplicitRoaringBitmap() {
