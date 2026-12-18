@@ -9,6 +9,7 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -260,15 +261,14 @@ public class Roaring64BitmapSliceIndex {
   }
 
   /**
-   * Reads one bitmap and leaves the buffer just past it. Roaring64Bitmap.deserialize(ByteBuffer)
-   * moves the position of a little-endian buffer but not that of a big-endian one, so the position
-   * is set from where the bitmap starts.
+   * Reads one bitmap and leaves the buffer just past it. A little-endian duplicate reports the
+   * bytes actually read. serializedSizeInBytes() can be smaller after empty containers are dropped.
    */
   private static Roaring64Bitmap readBitmap(ByteBuffer buffer) throws IOException {
-    int start = buffer.position();
+    ByteBuffer littleEndian = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
     Roaring64Bitmap rb = new Roaring64Bitmap();
-    rb.deserialize(buffer);
-    buffer.position(start + (int) rb.serializedSizeInBytes());
+    rb.deserialize(littleEndian);
+    buffer.position(buffer.position() + littleEndian.position());
     return rb;
   }
 

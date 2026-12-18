@@ -1139,8 +1139,10 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    *
    * The current bitmap is overwritten.
    *
-   * If the buffer is little-endian, its position is moved past the bitmap. If it is big-endian, its
-   * position is left unchanged: advance it by {@link #serializedSizeInBytes()} to read what follows.
+   * If the buffer is little-endian, its position is moved past the bitmap. If it is big-endian,
+   * its position is left unchanged. To read what follows, deserialize a little-endian duplicate
+   * and add that duplicate's position. {@link #serializedSizeInBytes()} can be smaller than the
+   * bytes read when empty containers are dropped.
    *
    * @param in the ByteBuffer stream
    * @throws IOException Signals that an I/O exception has occurred.
