@@ -1723,22 +1723,21 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
   }
 
   // The result is an array, so write the surviving bits straight into it.
+  // Words fully outside [begin, end) are emitted as a span. Only the two
+  // boundary words are masked, and words the range covers are skipped.
+  // begin < end. A heap array is read directly; other views use absolute gets.
   private MappeableArrayContainer copyAsArrayExcept(int begin, int end, int newCard) {
     if (newCard == 0) {
       return new MappeableArrayContainer();
     }
     MappeableArrayContainer ac = new MappeableArrayContainer(newCard);
     char[] array = ac.content.array();
-    int pos = 0;
     int len = bitmap.limit();
-    int base = 0;
-    for (int k = 0; k < len; ++k) {
-      long bitset = bitsOutside(bitmap.get(k), base, begin, end);
-      while (bitset != 0) {
-        array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
-        bitset &= bitset - 1;
-      }
-      base += 64;
+    int pos;
+    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
+      pos = fillExcept(array, bitmap.array(), len, begin, end);
+    } else {
+      pos = fillExcept(array, bitmap, len, begin, end);
     }
     if (pos != newCard) {
       throw new RuntimeException("Internal error.");
@@ -1747,20 +1746,79 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     return ac;
   }
 
-  // Bits of word set outside [begin, end). wordBase is the value of bit 0.
-  private static long bitsOutside(long word, int wordBase, int begin, int end) {
-    int wordEnd = wordBase + 64;
-    if (end <= wordBase || begin >= wordEnd) {
-      return word;
+  private static int fillExcept(char[] array, long[] words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words[first] & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words[first] & maskBelow(begin, first << 6);
+      long high = words[last] & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
     }
-    int from = Math.max(begin, wordBase) - wordBase;
-    int to = Math.min(end, wordEnd) - wordBase;
-    if (from == 0 && to == 64) {
-      return 0L;
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  private static int fillExcept(char[] array, LongBuffer words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words.get(first) & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words.get(first) & maskBelow(begin, first << 6);
+      long high = words.get(last) & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
     }
-    long keepLow = from == 0 ? 0L : -1L >>> (64 - from);
-    long keepHigh = to == 64 ? 0L : -1L << to;
-    return word & (keepLow | keepHigh);
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  // Lowest bits of the word, strictly below begin. Zero when begin starts the word.
+  private static long maskBelow(int begin, int wordBase) {
+    int from = begin - wordBase;
+    return from <= 0 ? 0L : -1L >>> (64 - from);
+  }
+
+  // Highest bits of the word, at and after end. Zero when end ends the word.
+  private static long maskAbove(int end, int wordBase) {
+    int to = end - wordBase;
+    return to >= 64 ? 0L : -1L << to;
+  }
+
+  // Bits of one word that sit outside [begin, end).
+  private static long maskOutside(int begin, int end, int wordBase) {
+    return maskBelow(begin, wordBase) | maskAbove(end, wordBase);
+  }
+
+  private static int appendWords(char[] array, long[] words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words[k], base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  private static int appendWords(char[] array, LongBuffer words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words.get(k), base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  private static int appendWord(char[] array, long bitset, int base, int pos) {
+    while (bitset != 0) {
+      array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
+      bitset &= bitset - 1;
+    }
+    return pos;
   }
 
   @Override
