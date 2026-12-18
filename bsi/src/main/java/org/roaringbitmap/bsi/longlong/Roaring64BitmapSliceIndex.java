@@ -580,11 +580,12 @@ public class Roaring64BitmapSliceIndex {
     if (null == foundSet || foundSet.isEmpty()) {
       return new Roaring64Bitmap();
     }
-    if (k >= foundSet.getLongCardinality()) {
-      return foundSet;
+    // A column missing from the index is not a stored zero.
+    Roaring64Bitmap candidates = Roaring64Bitmap.and(foundSet, this.ebM);
+    if (candidates.isEmpty() || k >= candidates.getLongCardinality()) {
+      return candidates;
     }
     Roaring64Bitmap re = new Roaring64Bitmap();
-    Roaring64Bitmap candidates = foundSet.clone();
     long target = k;
 
     for (int x = this.bitCount() - 1; x >= 0 && !candidates.isEmpty() && k > 0; x--) {
