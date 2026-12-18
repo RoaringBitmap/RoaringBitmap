@@ -2399,6 +2399,53 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void orOfEmptyIntersectionKeepsHashCode() {
+    Roaring64NavigableMap inter =
+        Roaring64NavigableMap.and(
+            Roaring64NavigableMap.bitmapOf(1L), Roaring64NavigableMap.bitmapOf(2L));
+    Roaring64NavigableMap fresh = new Roaring64NavigableMap();
+    fresh.or(inter);
+    assertEquals(inter, fresh);
+    assertEquals(inter.hashCode(), fresh.hashCode());
+    assertEquals(new Roaring64NavigableMap().hashCode(), fresh.hashCode());
+
+    Roaring64NavigableMap lazy = new Roaring64NavigableMap();
+    lazy.naivelazyor(inter);
+    lazy.repairAfterLazy();
+    assertEquals(inter.hashCode(), lazy.hashCode());
+  }
+
+  @Test
+  public void andCardinalityAboveSignedInt() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addRange(0, 1L << 31);
+    assertEquals(1L << 31, Roaring64NavigableMap.andCardinality(map, map));
+
+    Roaring64NavigableMap full = new Roaring64NavigableMap();
+    full.addRange(0, 1L << 32);
+    assertEquals(1L << 32, Roaring64NavigableMap.andCardinality(full, full));
+
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    mutable.addRange(0, 1L << 31);
+    assertEquals(1L << 31, Roaring64NavigableMap.andCardinality(mutable, mutable));
+  }
+
+  @Test
+  public void staticAndNotKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    left.addLong(1L << 40);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L);
+    Roaring64NavigableMap diff = Roaring64NavigableMap.andNot(left, right);
+    diff.addLong(1L);
+    assertEquals(2, diff.getLongCardinality());
+    Roaring64NavigableMap again = Roaring64NavigableMap.and(diff, left);
+    assertTrue(again.contains(1L));
+    assertTrue(again.contains(1L << 40));
+  }
+
+  @Test
   public void flipRemovesEmptiedBucket() {
     BitmapDataProviderSupplier[] suppliers = {
       new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()

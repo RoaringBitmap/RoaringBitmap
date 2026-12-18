@@ -787,6 +787,11 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
       BitmapDataProvider lowBitmap2 = e2.getValue();
+      // An empty source bucket holds no value. Copying it would make a fresh map
+      // differ in its bucket tree from one built by adding the same values.
+      if (lowBitmap2.isEmpty()) {
+        continue;
+      }
 
       if (lowBitmap1 == null) {
         // Clone to prevent future modification of this modifying the input Bitmap
@@ -834,6 +839,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
       BitmapDataProvider lowBitmap2 = e2.getValue();
+      if (lowBitmap2.isEmpty()) {
+        continue;
+      }
 
       // TODO Reviewers: is it a good idea to rely on BitmapDataProvider except in methods
       // expecting an actual MutableRoaringBitmap?
@@ -938,6 +946,23 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
   }
 
+  // Built-in bitmaps are cloned. Any other supplier gets a fresh bitmap filled from the
+  // iterator, so the result does not alias the input and later adds stay on that supplier.
+  private static void pushIndependentCopy(
+      Entry<Integer, BitmapDataProvider> entry, Roaring64NavigableMap result) {
+    if (entry.getValue() instanceof RoaringBitmap
+        || entry.getValue() instanceof MutableRoaringBitmap) {
+      pushClonedEntry(entry, result);
+      return;
+    }
+    BitmapDataProvider copy = result.supplier.newEmpty();
+    IntIterator values = entry.getValue().getIntIterator();
+    while (values.hasNext()) {
+      copy.add(values.next());
+    }
+    result.pushBitmapForHigh(entry.getKey(), copy);
+  }
+
   /**
    * In-place bitwise XOR (symmetric difference) operation. The current bitmap is modified.
    *
@@ -956,6 +981,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
       BitmapDataProvider lowBitmap2 = e2.getValue();
+      if (lowBitmap2.isEmpty()) {
+        continue;
+      }
 
       // TODO Reviewers: is it a good idea to rely on BitmapDataProvider except in methods
       // expecting an actual MutableRoaringBitmap?
@@ -1177,11 +1205,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
       if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
         cardinality +=
-            RoaringBitmap.andCardinality((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
+            RoaringBitmapPrivate.andCardinality(
+                (RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
       } else if (lowBitmap1 instanceof MutableRoaringBitmap
           && lowBitmap2 instanceof MutableRoaringBitmap) {
         cardinality +=
-            MutableRoaringBitmap.andCardinality(
+            MutableRoaringBitmapPrivate.andCardinality(
                 (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
       } else {
         throw new UnsupportedOperationException(
@@ -1253,13 +1282,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap andNot(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2 || x1 == null || x1.getHighToBitmap() == null) {
-      return result;
+      return new Roaring64NavigableMap();
     }
     if (x2 == null || x2.getHighToBitmap() == null) {
       return x1;
     }
+    // Keep x1's bitmap implementation. A default RoaringBitmap bucket added later is not
+    // compatible with MutableRoaringBitmap buckets copied from x1.
+    Roaring64NavigableMap result = new Roaring64NavigableMap(x1.supplier);
 
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
@@ -1291,7 +1322,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         }
       } else if (!lowBitmap1.isEmpty()) {
         // Clone, so that later changes to the result do not change x1
-        pushClonedEntry(e1, result);
+        pushIndependentCopy(e1, result);
       }
     }
     result.resetPerfHelpers();
