@@ -125,6 +125,27 @@ public class TestFastAggregation {
     assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1024], bitmaps));
   }
 
+  // A longer buffer is the caller's key bitmap. The next call must not keep the previous
+  // intersection.
+  @Test
+  public void workShyAndOversizedBufferCanBeReused() {
+    RoaringBitmap[] first = new RoaringBitmap[4];
+    RoaringBitmap[] second = new RoaringBitmap[4];
+    for (int i = 0; i < 4; i++) {
+      first[i] = new RoaringBitmap();
+      second[i] = new RoaringBitmap();
+      first[i].add(0L, 4096L);
+      second[i].add(100L, 200L);
+    }
+    long[] buffer = new long[1025];
+    assertEquals(FastAggregation.naive_and(first), FastAggregation.workShyAnd(buffer, first));
+    Arrays.fill(buffer, 0L);
+    assertEquals(FastAggregation.naive_and(second), FastAggregation.workShyAnd(buffer, second));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        FastAggregation.naive_and(first), FastAggregation.workAndMemoryShyAnd(buffer, first));
+  }
+
   @Test
   public void testAndWithIterator() {
     final RoaringBitmap b1 = RoaringBitmap.bitmapOf(1, 2);

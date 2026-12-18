@@ -399,10 +399,16 @@ public final class FastAggregation {
   }
 
   // A bitmap container is 1024 words. Spare words are not part of it.
-  // Reuse an exact caller buffer. Any other length gets one 1024-word workspace
-  // for the whole call, refilled for each key.
+  // Reuse an exact caller buffer. A longer buffer keeps its own key bitmap, and the
+  // container workspace is one 1024-word array per thread, refilled for each key.
+  private static final ThreadLocal<long[]> BITMAP_WORKSPACE =
+      ThreadLocal.withInitial(() -> new long[1024]);
+
   private static long[] bitmapWorkspace(long[] buffer) {
-    return buffer.length == 1024 ? buffer : new long[1024];
+    if (buffer.length == 1024) {
+      return buffer;
+    }
+    return BITMAP_WORKSPACE.get();
   }
 
   /**
