@@ -2292,6 +2292,31 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void equalsEmptyAgainstLargeMap() {
+    Roaring64NavigableMap empty = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    for (int high = 0; high < 64; high++) {
+      large.addLong(((long) high) << 32);
+    }
+    assertNotEquals(empty, large);
+    assertNotEquals(large, empty);
+    assertEquals(empty, new Roaring64NavigableMap());
+
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    signed.addLong(-1L);
+    signed.addLong(1L);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    unsigned.addLong(-1L);
+    unsigned.addLong(1L);
+    assertEquals(signed, unsigned);
+    assertEquals(unsigned, signed);
+    unsigned.getHighToBitmap().put(4, new RoaringBitmap());
+    assertEquals(signed, unsigned);
+    signed.getHighToBitmap().put(7, new RoaringBitmap());
+    assertEquals(signed, unsigned);
+  }
+
+  @Test
   public void signedOrKeepsValuesAfterNegativeBucketIsRemoved() {
     long neg = -1L;
     long pos = 1L << 32;
@@ -2428,6 +2453,70 @@ public class TestRoaring64NavigableMap {
     Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
     mutable.addRange(0, 1L << 31);
     assertEquals(1L << 31, Roaring64NavigableMap.andCardinality(mutable, mutable));
+  }
+
+  @Test
+  public void andCardinalitySameOrderAndSkewed() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap();
+    Roaring64NavigableMap right = new Roaring64NavigableMap();
+    for (int high = 0; high < 32; high++) {
+      left.addLong(((long) high) << 32);
+      right.addLong((((long) high) << 32) | (high & 1));
+    }
+    left.addLong(5L);
+    right.addLong(5L);
+    assertEquals(17L, Roaring64NavigableMap.andCardinality(left, right));
+    assertEquals(17L, Roaring64NavigableMap.andCardinality(right, left));
+    left.getHighToBitmap().put(100, new RoaringBitmap());
+    assertEquals(17L, Roaring64NavigableMap.andCardinality(left, right));
+
+    Roaring64NavigableMap wide = new Roaring64NavigableMap();
+    for (int high = 0; high < 80; high++) {
+      wide.addLong(((long) high) << 32);
+    }
+    wide.addLong(5L);
+    Roaring64NavigableMap one = Roaring64NavigableMap.bitmapOf(5L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(one, wide));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(wide, one));
+
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    signed.addLong(-1L);
+    signed.addLong(5L);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    unsigned.addLong(-1L);
+    unsigned.addLong(9L);
+    for (int high = 0; high < 8; high++) {
+      unsigned.addLong(((long) high) << 32);
+    }
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
+  public void staticOrDoesNotAliasInputs() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap left = new Roaring64NavigableMap(supplier);
+      left.addLong(1L);
+      left.addLong(1L << 32);
+      Roaring64NavigableMap right = new Roaring64NavigableMap(supplier);
+      right.addLong((1L << 32) | 1L);
+      right.addLong(2L << 32);
+      Roaring64NavigableMap union = Roaring64NavigableMap.or(left, right);
+      assertContainsAll(union, 1L, 1L << 32, (1L << 32) | 1L, 2L << 32);
+      union.addLong(99L);
+      union.removeLong(1L);
+      assertTrue(left.contains(1L));
+      assertTrue(left.contains(1L << 32));
+      assertFalse(left.contains(99L));
+      assertEquals(2L, left.getLongCardinality());
+      assertTrue(right.contains((1L << 32) | 1L));
+      assertTrue(right.contains(2L << 32));
+      assertFalse(right.contains(99L));
+      assertEquals(4L, union.getLongCardinality());
+    }
   }
 
   @Test
