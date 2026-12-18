@@ -24,7 +24,6 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 
 /**
  * Roaring64Bitmap is a compressed 64 bit bitmap. It can contain all the numbers of long
@@ -1369,7 +1368,7 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       return false;
     }
     Roaring64Bitmap other = (Roaring64Bitmap) obj;
-    return Objects.equals(highLowContainer, other.highLowContainer);
+    return highLowContainer.equals(other.highLowContainer);
   }
 
   /**
