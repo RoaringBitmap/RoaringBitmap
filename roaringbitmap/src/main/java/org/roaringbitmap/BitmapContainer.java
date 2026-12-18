@@ -78,6 +78,9 @@ public final class BitmapContainer extends Container implements Cloneable {
   // BitmapContainer.getArraySizeInBytes()
   private static final int MAXRUNS = (MAX_CAPACITY_BYTE - 2) / 4;
 
+  // static final so that the JIT compiler treats the choice as a constant and inlines it
+  private static final RunCounter RUN_COUNTER = RunCounter.forCurrentArchitecture();
+
   /**
    * Create a bitmap container with all bits set to false
    */
@@ -1016,46 +1019,12 @@ public final class BitmapContainer extends Container implements Cloneable {
    * Any returned value greater than limit is a lower bound on the number of runs; otherwise it
    * is exact.
    *
-   * <p>Counts run starts: set bits whose preceding bit (possibly the top bit of the previous word)
-   * is clear, so that a single pass gives the exact count. Blocks of 8 empty words are skipped:
-   * OR-ing 8 words is cheaper than counting them and, unlike a per-word check, adds no
-   * unpredictable branch. The limit is checked once per block.
-   *
    * @param limit number of runs beyond which counting is pointless
    * @return the number of runs, or a lower bound greater than limit
+   * @see RunCounter#countRuns(int, long...)
    */
   int numberOfRunsUpTo(int limit) {
-    final long[] b = bitmap;
-    int numRuns = 0;
-    long carry = 0; // top bit of the previous word
-    for (int i = 0; i + 8 <= b.length; i += 8) {
-      long w0 = b[i];
-      long w1 = b[i + 1];
-      long w2 = b[i + 2];
-      long w3 = b[i + 3];
-      long w4 = b[i + 4];
-      long w5 = b[i + 5];
-      long w6 = b[i + 6];
-      long w7 = b[i + 7];
-      if ((w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7) == 0) {
-        carry = 0;
-        continue;
-      }
-      numRuns +=
-          Long.bitCount(w0 & ~((w0 << 1) | carry))
-              + Long.bitCount(w1 & ~((w1 << 1) | (w0 >>> 63)))
-              + Long.bitCount(w2 & ~((w2 << 1) | (w1 >>> 63)))
-              + Long.bitCount(w3 & ~((w3 << 1) | (w2 >>> 63)))
-              + Long.bitCount(w4 & ~((w4 << 1) | (w3 >>> 63)))
-              + Long.bitCount(w5 & ~((w5 << 1) | (w4 >>> 63)))
-              + Long.bitCount(w6 & ~((w6 << 1) | (w5 >>> 63)))
-              + Long.bitCount(w7 & ~((w7 << 1) | (w6 >>> 63)));
-      carry = w7 >>> 63;
-      if (numRuns > limit) {
-        return numRuns;
-      }
-    }
-    return numRuns;
+    return RUN_COUNTER.countRuns(limit, bitmap);
   }
 
   /**
