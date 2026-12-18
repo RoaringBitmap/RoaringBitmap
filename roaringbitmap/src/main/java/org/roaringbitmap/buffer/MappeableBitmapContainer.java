@@ -1813,10 +1813,41 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     return pos;
   }
 
+  // Bit positions within one byte. A dense word expands eight of these instead of
+  // walking each set bit.
+  private static final byte[][] BYTE_BITS = new byte[256][];
+
+  static {
+    for (int value = 0; value < 256; value++) {
+      int count = Integer.bitCount(value);
+      byte[] bits = new byte[count];
+      int at = 0;
+      for (int bit = 0; bit < 8; bit++) {
+        if ((value & (1 << bit)) != 0) {
+          bits[at++] = (byte) bit;
+        }
+      }
+      BYTE_BITS[value] = bits;
+    }
+  }
+
   private static int appendWord(char[] array, long bitset, int base, int pos) {
-    while (bitset != 0) {
-      array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
-      bitset &= bitset - 1;
+    if (bitset == 0) {
+      return pos;
+    }
+    // A few bits stay on the trailing-zero loop. Denser words expand a byte at a time.
+    if (Long.bitCount(bitset) < 8) {
+      while (bitset != 0) {
+        array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
+        bitset &= bitset - 1;
+      }
+      return pos;
+    }
+    for (int shift = 0; shift < 64; shift += 8) {
+      byte[] bits = BYTE_BITS[(int) ((bitset >>> shift) & 0xFF)];
+      for (int i = 0; i < bits.length; i++) {
+        array[pos++] = (char) (base + shift + (bits[i] & 0xFF));
+      }
     }
     return pos;
   }
