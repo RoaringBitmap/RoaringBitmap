@@ -3240,4 +3240,57 @@ public class TestRoaring64NavigableMap {
     }
   }
 
+  @Test
+  public void andCardinalityMixedNonNegativeAndPrefix() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int high = 0; high < 8; high++) {
+      signed.addLong(((long) high) << 32);
+      unsigned.addLong((((long) high) << 32) | 1L);
+    }
+    signed.addLong(5L);
+    unsigned.addLong(5L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+
+    Roaring64NavigableMap wide = new Roaring64NavigableMap();
+    for (int high = 0; high < 200; high++) {
+      wide.addLong(((long) high) << 32);
+    }
+    Roaring64NavigableMap prefix = new Roaring64NavigableMap();
+    prefix.addLong(0L);
+    prefix.addLong(1L << 32);
+    prefix.addLong(2L << 32);
+    assertEquals(3L, Roaring64NavigableMap.andCardinality(prefix, wide));
+    assertEquals(3L, Roaring64NavigableMap.andCardinality(wide, prefix));
+
+    Roaring64NavigableMap gap = new Roaring64NavigableMap();
+    gap.addLong(0L);
+    gap.addLong(((long) 150) << 32);
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(gap, wide));
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(wide, gap));
+
+    Roaring64NavigableMap negatives = new Roaring64NavigableMap(true);
+    negatives.addLong(-2L);
+    negatives.addLong(-1L);
+    Roaring64NavigableMap unsignedNegatives = new Roaring64NavigableMap(false);
+    unsignedNegatives.addLong(-2L);
+    unsignedNegatives.addLong(-3L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(negatives, unsignedNegatives));
+  }
+
+  @Test
+  public void equalsOrdinaryMapsRejectExtraHigh() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap();
+    Roaring64NavigableMap right = new Roaring64NavigableMap();
+    for (int high = 0; high < 32; high++) {
+      left.addLong(((long) high) << 32);
+      right.addLong(((long) high) << 32);
+    }
+    assertEquals(left, right);
+    right.addLong(((long) 32) << 32);
+    assertNotEquals(left, right);
+    assertNotEquals(right, left);
+  }
+
 }
