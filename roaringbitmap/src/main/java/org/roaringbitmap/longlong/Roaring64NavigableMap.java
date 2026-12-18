@@ -94,6 +94,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // By default, we cache cardinalities
   private transient boolean doCacheCardinalities = true;
 
+  // Nonempty endpoints from the last uncached cardinality pass. Unsigned stream() uses
+  // them so it does not walk the map again. Empty buckets are not endpoints.
+  private transient boolean unsignedEndpointsKnown = false;
+  private transient int firstNonEmptyHigh = 0;
+  private transient int lastNonEmptyHigh = 0;
+
   // Prevent recomputing all cardinalities when requesting consecutive ranks
   private transient int firstHighNotValid = highestHigh() + 1;
 
@@ -353,6 +359,29 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       return sortedCumulatedCardinality[indexOk - 1];
+    } else if (!signedLongs) {
+      // One pass records the nonempty endpoints. stream() would otherwise walk a
+      // long empty tail a second time, and then walk it backwards.
+      long cardinality = 0L;
+      boolean seen = false;
+      int first = 0;
+      int last = 0;
+      for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+        long count = entry.getValue().getLongCardinality();
+        cardinality += count;
+        if (count > 0) {
+          int high = entry.getKey();
+          if (!seen) {
+            first = high;
+            seen = true;
+          }
+          last = high;
+        }
+      }
+      unsignedEndpointsKnown = seen;
+      firstNonEmptyHigh = first;
+      lastNonEmptyHigh = last;
+      return cardinality;
     } else {
       long cardinality = 0L;
       for (BitmapDataProvider bitmap : highToBitmap.values()) {
@@ -1406,7 +1435,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
     // A signed map is already in natural order. An unsigned map is sorted when its nonempty
     // endpoint buckets have the same sign. flip() can leave an empty bucket behind.
-    if (signedLongs || unsignedHighKeysShareSign()) {
+    // Cardinality above already dropped those buckets when the cache is on, and recorded
+    // the endpoints when it is not.
+    if (signedLongs || cardinality == 0 || unsignedHighsShareSign()) {
       characteristics |= Spliterator.SORTED;
     }
     Spliterator.OfLong spliterator =
@@ -1415,6 +1446,27 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             cardinality,
             characteristics);
     return StreamSupport.longStream(spliterator, false);
+  }
+
+  private boolean unsignedHighsShareSign() {
+    if (doCacheCardinalities) {
+      // getLongCardinality() just refreshed the cache, dropping empty buckets.
+      // The cached highs are in unsigned order, so the two ends are enough.
+      int n = highToBitmap.size();
+      if (n == 0) {
+        return true;
+      }
+      if (sortedHighs.length >= n) {
+        int first = sortedHighs[0];
+        int last = sortedHighs[n - 1];
+        return (first >= 0) == (last >= 0);
+      }
+    } else if (!unsignedEndpointsKnown) {
+      return true;
+    } else {
+      return (firstNonEmptyHigh >= 0) == (lastNonEmptyHigh >= 0);
+    }
+    return unsignedHighKeysShareSign();
   }
 
   private boolean unsignedHighKeysShareSign() {
