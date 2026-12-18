@@ -581,6 +581,16 @@ public class TestRoaring64Bitmap {
     assertEquals(
         Spliterator.SORTED, wide.stream().spliterator().characteristics() & Spliterator.SORTED);
     assertEquals(0L, wide.stream().sorted().findFirst().getAsLong());
+
+    // The sign is in the high key. These values share it, and the low container is sparse.
+    Roaring64Bitmap sparse = newDefaultCtor();
+    for (int i = 1; i < 10000; i += 2) {
+      sparse.addLong(i);
+    }
+    sparse.addLong(1L << 48);
+    assertEquals(
+        Spliterator.SORTED, sparse.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(1L, sparse.stream().findFirst().getAsLong());
   }
 
   @Test

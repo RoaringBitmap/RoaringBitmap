@@ -1401,18 +1401,39 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   @Override
   public LongStream stream() {
-    if (!signedLongs) {
-      return LongBitmapDataProvider.super.stream();
+    // Cardinality may drop empty buckets. Do that before taking an iterator over the map.
+    long cardinality = getLongCardinality();
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    // A signed map is already in natural order. An unsigned map is sorted when its nonempty
+    // endpoint buckets have the same sign. flip() can leave an empty bucket behind.
+    if (signedLongs || unsignedHighKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
     }
-    // Signed iteration is already the natural order of long, including mixed signs.
-    int characteristics =
-        Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SORTED | Spliterator.SIZED;
     Spliterator.OfLong spliterator =
         Spliterators.spliterator(
             new ImmutableLongBitmapDataProvider.RoaringOfLong(getLongIterator()),
-            getLongCardinality(),
+            cardinality,
             characteristics);
     return StreamSupport.longStream(spliterator, false);
+  }
+
+  private boolean unsignedHighKeysShareSign() {
+    Integer firstHigh = null;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        firstHigh = entry.getKey();
+        break;
+      }
+    }
+    if (firstHigh == null) {
+      return true;
+    }
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.descendingMap().entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        return (firstHigh >= 0) == (entry.getKey() >= 0);
+      }
+    }
+    return true;
   }
 
   protected LongIterator toIterator(

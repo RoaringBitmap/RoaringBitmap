@@ -145,6 +145,19 @@ public class HighLowContainer {
   }
 
   /**
+   * True when the bitmap is empty or the first and last high keys have the same sign. The sign is
+   * the high bit of the key. The low 16 bits are not read.
+   */
+  boolean highKeysShareSign() {
+    if (isEmpty()) {
+      return true;
+    }
+    byte firstKey = art.first().getKeyBytes()[0];
+    byte lastKey = art.last().getKeyBytes()[0];
+    return (firstKey >= 0) == (lastKey >= 0);
+  }
+
+  /**
    * Gets the first value in the array
    * @return the first value in the array
    * @throws NoSuchElementException if empty
