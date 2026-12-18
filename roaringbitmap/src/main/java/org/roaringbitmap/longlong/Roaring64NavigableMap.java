@@ -1020,13 +1020,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   }
 
   // Unsigned, like the no-arg constructor. Signedness of the inputs is left unchanged.
-  // Mixed implementations keep the default RoaringBitmap supplier, unless only one
+  // Suppliers match when they are the same class, or when newEmpty() returns the same
+  // bitmap class: MutableRoaringBitmapSupplier and MutableRoaringBitmap::new both do.
+  // Mixed bitmap classes keep the default RoaringBitmap supplier, unless only one
   // map contributes buckets: those buckets already have its implementation.
   private static Roaring64NavigableMap resultWithSharedSupplier(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
     if (x1.supplier != null
         && x2.supplier != null
-        && x1.supplier.getClass() == x2.supplier.getClass()) {
+        && suppliersProduceSameClass(x1.supplier, x2.supplier)) {
       return new Roaring64NavigableMap(x1.supplier);
     }
     if (!contributesBuckets(x1) && contributesBuckets(x2) && x2.supplier != null) {
@@ -1036,6 +1038,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return new Roaring64NavigableMap(x1.supplier);
     }
     return new Roaring64NavigableMap();
+  }
+
+  // andCardinality compares the buckets, so two supplier objects that build the same
+  // bitmap class can share a result. newEmpty() runs only when the supplier classes differ.
+  private static boolean suppliersProduceSameClass(
+      BitmapDataProviderSupplier left, BitmapDataProviderSupplier right) {
+    if (left.getClass() == right.getClass()) {
+      return true;
+    }
+    BitmapDataProvider leftBitmap = left.newEmpty();
+    BitmapDataProvider rightBitmap = right.newEmpty();
+    return leftBitmap != null
+        && rightBitmap != null
+        && leftBitmap.getClass() == rightBitmap.getClass();
   }
 
   private static boolean contributesBuckets(Roaring64NavigableMap map) {

@@ -2196,6 +2196,39 @@ public class TestRoaring64NavigableMap {
         UnsupportedOperationException.class, () -> Roaring64NavigableMap.and(x, y));
   }
 
+  // MutableRoaringBitmapSupplier and MutableRoaringBitmap::new are different classes.
+  // Flipping the only value off and back on must recreate a mutable bucket.
+  @Test
+  public void staticOrKeepsMutableBucketsWhenSupplierClassesDiffer() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    Roaring64NavigableMap right = new Roaring64NavigableMap(MutableRoaringBitmap::new);
+    left.addLong(1L);
+    right.addLong(1L);
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(left, right);
+    union.flip(1L);
+    union.flip(1L);
+
+    assertTrue(union.getHighToBitmap().values().iterator().next() instanceof MutableRoaringBitmap);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, left));
+  }
+
+  @Test
+  public void staticAndKeepsMutableBucketsWhenSupplierClassesDiffer() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    Roaring64NavigableMap right = new Roaring64NavigableMap(MutableRoaringBitmap::new);
+    left.addLong(1L);
+    right.addLong(1L);
+
+    Roaring64NavigableMap intersection = Roaring64NavigableMap.and(left, right);
+    intersection.flip(1L);
+    intersection.flip(1L);
+
+    assertTrue(
+        intersection.getHighToBitmap().values().iterator().next() instanceof MutableRoaringBitmap);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(intersection, left));
+  }
+
   private static void assertSameAsFreshMap(
       BitmapDataProviderSupplier supplier, Roaring64NavigableMap actual, long... values) {
     Roaring64NavigableMap fresh = new Roaring64NavigableMap(supplier);
