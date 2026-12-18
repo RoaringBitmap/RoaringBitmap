@@ -417,6 +417,15 @@ public final class FastAggregation {
     Arrays.fill(words, 0, Math.min(words.length, BITMAP_WORDS), value);
   }
 
+  // clone() keeps a long workspace intact. The container is its first 1024 words.
+  private static Container detachBitmap(BitmapContainer container) {
+    if (container.bitmap.length <= BITMAP_WORDS) {
+      return container.clone();
+    }
+    return new BitmapContainer(
+        Arrays.copyOf(container.bitmap, BITMAP_WORDS), container.getCardinality());
+  }
+
   /**
    * Computes the intersection by first intersecting the keys, avoids
    * materialising containers.
@@ -465,7 +474,9 @@ public final class FastAggregation {
       }
       tmp = tmp.repairAfterLazy();
       if (!tmp.isEmpty()) {
-        array.append(keys[i], tmp instanceof BitmapContainer ? tmp.clone() : tmp);
+        array.append(
+            keys[i],
+            tmp instanceof BitmapContainer ? detachBitmap((BitmapContainer) tmp) : tmp);
       }
     }
     return new RoaringBitmap(array);
@@ -583,7 +594,9 @@ public final class FastAggregation {
       }
       tmp = tmp.repairAfterLazy();
       if (!tmp.isEmpty()) {
-        array.append(keys[i], tmp instanceof BitmapContainer ? tmp.clone() : tmp);
+        array.append(
+            keys[i],
+            tmp instanceof BitmapContainer ? detachBitmap((BitmapContainer) tmp) : tmp);
       }
     }
     return new RoaringBitmap(array);

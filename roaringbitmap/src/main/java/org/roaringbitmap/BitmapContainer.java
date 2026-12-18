@@ -101,12 +101,10 @@ public final class BitmapContainer extends Container implements Cloneable {
 
   private BitmapContainer(int newCardinality, long[] newBitmap) {
     this.cardinality = newCardinality;
-    // A caller buffer may be longer than a container. The copy is the container.
-    if (newBitmap.length > MAX_CAPACITY / 64) {
-      this.bitmap = Arrays.copyOf(newBitmap, MAX_CAPACITY / 64);
-    } else {
-      this.bitmap = newBitmap.clone();
-    }
+    // clone() keeps the length it is given, including a container that was built
+    // on a longer array. Callers that must detach a 1024-word container copy
+    // that prefix themselves.
+    this.bitmap = newBitmap.clone();
   }
 
   /**
@@ -318,6 +316,15 @@ public final class BitmapContainer extends Container implements Cloneable {
     int len = usedWords();
     int otherWords = other.usedWords();
     return len <= otherWords ? len : otherWords;
+  }
+
+  // Bits past the shorter operand are outside the intersection. Spare words
+  // beyond a container are left as the caller stored them.
+  private void clearWordsAfter(int from) {
+    int used = usedWords();
+    if (from < used) {
+      Arrays.fill(bitmap, from, used, 0L);
+    }
   }
 
   void computeCardinality() {
@@ -570,6 +577,7 @@ public final class BitmapContainer extends Container implements Cloneable {
       for (int i = 0; i < len; ++i) {
         bitmap[i] &= b2.bitmap[i];
       }
+      clearWordsAfter(len);
       return this;
     } else {
       int newCardinality = andCardinality(b2);
@@ -578,6 +586,7 @@ public final class BitmapContainer extends Container implements Cloneable {
         for (int k = 0; k < len; ++k) {
           this.bitmap[k] = this.bitmap[k] & b2.bitmap[k];
         }
+        clearWordsAfter(len);
         this.cardinality = newCardinality;
         return this;
       }

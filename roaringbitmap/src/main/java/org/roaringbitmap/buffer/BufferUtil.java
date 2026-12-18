@@ -791,6 +791,12 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(long[] bitmap, CharBuffer array, int length) {
+    return intersectArrayIntoBitmap(bitmap, bitmap.length, array, length);
+  }
+
+  // bitmapWords is the visible prefix. A LongBuffer limit can be shorter than the array.
+  private static int intersectArrayIntoBitmap(
+      long[] bitmap, int bitmapWords, CharBuffer array, int length) {
     int lastWordIndex = 0;
     int wordIndex = 0;
     long word = 0L;
@@ -810,8 +816,8 @@ public final class BufferUtil {
       bitmap[wordIndex] &= word;
       cardinality += Long.bitCount(bitmap[lastWordIndex]);
     }
-    if (wordIndex < bitmap.length) {
-      Arrays.fill(bitmap, wordIndex + 1, bitmap.length, 0L);
+    if (wordIndex < bitmapWords) {
+      Arrays.fill(bitmap, wordIndex + 1, bitmapWords, 0L);
     }
     return cardinality;
   }
@@ -824,8 +830,15 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(LongBuffer bitmap, CharBuffer array, int length) {
-    if (isBackedBySimpleArray(bitmap)) {
-      return intersectArrayIntoBitmap(bitmap.array(), array, length);
+    // A wrapped array can be longer than the buffer's limit. Clearing the array
+    // would wipe the caller's spare words and rewrite that suffix on every key.
+    if (isBackedBySimpleArray(bitmap) && bitmap.position() == 0) {
+      long[] raw = bitmap.array();
+      int words = bitmap.limit();
+      if (words == raw.length) {
+        return intersectArrayIntoBitmap(raw, array, length);
+      }
+      return intersectArrayIntoBitmap(raw, words, array, length);
     }
     int lastWordIndex = 0;
     int wordIndex = 0;

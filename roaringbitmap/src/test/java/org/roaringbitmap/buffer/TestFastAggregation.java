@@ -16,6 +16,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -139,6 +141,33 @@ public class TestFastAggregation {
     assertEquals(
         BufferFastAggregation.naive_and(first),
         BufferFastAggregation.workAndMemoryShyAnd(buffer, first));
+  }
+
+  @Test
+  public void intersectArrayIntoBitmapHonorsTheBufferLimit() {
+    long[] raw = new long[32768];
+    Arrays.fill(raw, -1L);
+    LongBuffer view = LongBuffer.wrap(raw, 0, 1024);
+    CharBuffer values = CharBuffer.wrap(new char[] {0, 65, 1000});
+    assertEquals(3, BufferUtil.intersectArrayIntoBitmap(view, values, 3));
+    assertEquals(-1L, raw[1024]);
+    assertEquals(-1L, raw[raw.length - 1]);
+    MutableRoaringBitmap left = new MutableRoaringBitmap();
+    MutableRoaringBitmap right = new MutableRoaringBitmap();
+    for (int key = 0; key < 128; key++) {
+      int value = key << 16;
+      left.add(value);
+      left.add(value + 1);
+      right.add(value);
+    }
+    long[] buffer = new long[32768];
+    assertEquals(
+        BufferFastAggregation.naive_and(left, right),
+        BufferFastAggregation.workShyAnd(buffer, left, right));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        BufferFastAggregation.naive_and(left, right),
+        BufferFastAggregation.workAndMemoryShyAnd(buffer, left, right));
   }
 
   @Test
