@@ -107,6 +107,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // TODO: I would prefer not managing arrays myself
   private transient long[] sortedCumulatedCardinality = new long[0];
   private transient int[] sortedHighs = new int[0];
+  // Leading entries of sortedHighs that are strictly below firstHighNotValid.
+  // The tail is unused. Searching or rewriting it makes each invalidation scan the whole cache.
+  private transient int sortedHighsValid = 0;
 
   // We guess consecutive .addLong will be on proximate longs: we remember the bitmap attached to
   // this bucket in order to skip the indirection
@@ -198,6 +201,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
     sortedCumulatedCardinality = new long[0];
     sortedHighs = new int[0];
+    sortedHighsValid = 0;
 
     latestAddedHigh = null;
     pendingLazyOr = false;
@@ -281,23 +285,18 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   }
 
   private void invalidateAboveHigh(int high) {
-    // The cardinalities after this bucket may not be valid anymore
+    // Cardinalities at and after this bucket are no longer valid.
     if (compare(firstHighNotValid, high) > 0) {
-      // High was valid up to now
       firstHighNotValid = high;
 
-      int indexNotValid = binarySearch(sortedHighs, firstHighNotValid);
-
-      final int indexAfterWhichToReset;
+      // Drop the prefix at this high. Leave the allocated tail as it is: filling it
+      // back to the end on every update recopies keys that were already invalidated.
+      int indexNotValid = binarySearch(sortedHighs, 0, sortedHighsValid, high);
       if (indexNotValid >= 0) {
-        indexAfterWhichToReset = indexNotValid;
+        sortedHighsValid = indexNotValid;
       } else {
-        // We have invalidate a high not already present: added a value for a brand new high
-        indexAfterWhichToReset = -indexNotValid - 1;
+        sortedHighsValid = -indexNotValid - 1;
       }
-
-      // This way, sortedHighs remains sorted, without making a new/shorter array
-      Arrays.fill(sortedHighs, indexAfterWhichToReset, sortedHighs.length, highestHigh());
     }
     allValid = false;
   }
@@ -307,16 +306,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return Integer.compare(x, y);
     } else {
       return RoaringIntPacking.compareUnsigned(x, y);
-    }
-  }
-
-  private int minHigh(int x, int y) {
-    int compareResult = compare(x, y);
-    if (compareResult < 0) {
-      // x is smaller than y
-      return x;
-    } else {
-      return y;
     }
   }
 
@@ -597,12 +586,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       // the whole array is valid (up-to its actual length, not its capacity)
       return highToBitmap.size();
     } else if (compare(high, firstHighNotValid) < 0) {
-      // The high is strictly below the first not valid: it is valid
-
-      // sortedHighs may have only a subset of valid values on the right. However, these invalid
-      // values have been set to maxValue, and we are here as high < firstHighNotValid ==> high <
-      // maxHigh()
-      int position = binarySearch(sortedHighs, high);
+      // This high is below the first invalid bucket, so it lies in the valid prefix.
+      int position = binarySearch(sortedHighs, 0, sortedHighsValid, high);
 
       if (position >= 0) {
         // This high has a bitmap: +1 as this index will be used as right (excluded) bound in a
@@ -619,11 +604,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       SortedMap<Integer, BitmapDataProvider> tailMap =
           highToBitmap.tailMap(firstHighNotValid, true);
 
-      // TODO .size on tailMap make an iterator: arg
-      int indexOk = highToBitmap.size() - tailMap.size();
-
-      // TODO: It should be possible to compute indexOk based on sortedHighs array
-      // assert indexOk == binarySearch(sortedHighs, firstHighNotValid);
+      // sortedHighsValid is the number of cached highs below this boundary.
+      // Counting the tail walks every later bucket.
+      int indexOk = sortedHighsValid;
 
       Iterator<Entry<Integer, BitmapDataProvider>> it = tailMap.entrySet().iterator();
       while (it.hasNext()) {
@@ -654,15 +637,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       return indexOk;
-    }
-  }
-
-  private int binarySearch(int[] array, int key) {
-    if (signedLongs) {
-      return Arrays.binarySearch(array, key);
-    } else {
-      return unsignedBinarySearch(
-          array, 0, array.length, key, RoaringIntPacking.unsignedComparator());
     }
   }
 
@@ -764,13 +738,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           previousCardinality + e.getValue().getLongCardinality();
 
       if (currentHigh == highestHigh()) {
-        // We are already on the highest high. Do not set allValid as it is set anyway out of the
-        // loop
+        // This key compares equal to firstHighNotValid, so it stays outside the prefix.
+        // allValid is set by the caller once every bucket has been cached.
         firstHighNotValid = currentHigh;
+        sortedHighsValid = insertionPosition;
       } else {
         // The first not valid is the next high
         // TODO: The entry comes from a NavigableMap: it may be quite cheap to know the next high
         firstHighNotValid = currentHigh + 1;
+        sortedHighsValid = insertionPosition + 1;
       }
     }
   }
@@ -851,8 +827,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (this == x2) {
       return;
     }
-    boolean firstBucket = true;
-
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
       Integer high = e2.getKey();
@@ -890,13 +864,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".or(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
       }
 
-      if (firstBucket) {
-        firstBucket = false;
-
-        // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
-      }
+      // x2 may order highs differently, so the first entry is not always the lowest.
+      invalidateAboveHigh(high);
     }
   }
 
@@ -1003,8 +972,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       clear();
       return;
     }
-    boolean firstBucket = true;
-
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
       Integer high = e2.getKey();
@@ -1042,13 +1009,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".or(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
       }
 
-      if (firstBucket) {
-        firstBucket = false;
-
-        // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
-      }
+      // x2 may order highs differently, so the first entry is not always the lowest.
+      invalidateAboveHigh(high);
     }
   }
 
@@ -1142,8 +1104,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }
@@ -1297,8 +1258,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }

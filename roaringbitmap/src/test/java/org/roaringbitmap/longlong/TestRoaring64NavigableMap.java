@@ -2000,6 +2000,61 @@ public class TestRoaring64NavigableMap {
     assertEquals(4L, map.rankLong((2L << 32) | 1L));
   }
 
+  // Ranks after a lazy or into an early bucket must keep agreeing as the prefix is reused.
+  @Test
+  public void successiveRanksAfterEarlyLazyOrMatch() {
+    for (boolean signed : new boolean[] {false, true}) {
+      int buckets = 40;
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      Roaring64NavigableMap reference = new Roaring64NavigableMap(signed);
+      for (int high = 0; high < buckets; high++) {
+        long value = ((long) high) << 32;
+        map.addLong(value);
+        reference.addLong(value);
+      }
+      assertEquals((long) buckets, map.getLongCardinality());
+
+      Roaring64NavigableMap extra = new Roaring64NavigableMap(signed);
+      extra.addLong(1L);
+      map.naivelazyor(extra);
+      map.repairAfterLazy();
+      reference.addLong(1L);
+
+      for (int high = 0; high < buckets; high++) {
+        long id = ((long) high) << 32;
+        assertEquals(reference.rankLong(id), map.rankLong(id));
+        assertEquals(reference.select(high), map.select(high));
+      }
+      assertEquals(reference.getLongCardinality(), map.getLongCardinality());
+      assertEquals(reference.select(buckets), map.select(buckets));
+    }
+  }
+
+  // Each earlier union moves the boundary, and a read in between must not stick.
+  @Test
+  public void descendingLazyOrKeepsEarliestBoundary() {
+    int buckets = 32;
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    for (int high = 0; high < buckets; high++) {
+      map.addLong(((long) high) << 32);
+    }
+    assertEquals((long) buckets, map.getLongCardinality());
+
+    for (int high = buckets - 1; high >= 0; high--) {
+      Roaring64NavigableMap extra = new Roaring64NavigableMap();
+      extra.addLong((((long) high) << 32) | 1L);
+      map.naivelazyor(extra);
+      assertEquals(high, map.getLowestInvalidHigh());
+    }
+    map.rankLong(1L);
+    map.repairAfterLazy();
+    assertEquals(0, map.getLowestInvalidHigh());
+    assertEquals(buckets * 2L, map.getLongCardinality());
+    assertEquals(2L, map.rankLong(1L));
+    assertEquals(buckets * 2L, map.rankLong((((long) buckets - 1) << 32) | 1L));
+    assertEquals((((long) buckets - 1) << 32) | 1L, map.select(buckets * 2L - 1));
+  }
+
   // https://github.com/RoaringBitmap/RoaringBitmap/issues/528
   @Test
   public void testAnd_ImplicitRoaringBitmap() {
