@@ -83,12 +83,14 @@ public final class ContainerHash {
   /**
    * Hashes the values of a bitmap container.
    *
-   * @param bitmap the 1024 words of the bitset
+   * @param bitmap the words of the bitset. Only the first 1024 are read, and a shorter array is
+   *     padded with zeros.
    * @return the hash code of the set of values
    */
   public static int hashBitmap(long[] bitmap) {
     long sum = 0;
-    for (int k = 0; k < WORDS / 2; ++k) {
+    int limit = Math.min(bitmap.length, WORDS / 2);
+    for (int k = 0; k < limit; ++k) {
       sum += hashWord(k, bitmap[k]);
     }
     return finish(sum);
@@ -97,12 +99,14 @@ public final class ContainerHash {
   /**
    * Hashes the values of a bitmap container.
    *
-   * @param bitmap the 1024 words of the bitset
+   * @param bitmap the words of the bitset. Only the first 1024 are read, and a shorter buffer is
+   *     padded with zeros.
    * @return the hash code of the set of values
    */
   public static int hashBitmap(LongBuffer bitmap) {
     long sum = 0;
-    for (int k = 0; k < WORDS / 2; ++k) {
+    int limit = Math.min(bitmap.limit(), WORDS / 2);
+    for (int k = 0; k < limit; ++k) {
       sum += hashWord(k, bitmap.get(k));
     }
     return finish(sum);

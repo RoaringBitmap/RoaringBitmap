@@ -20,6 +20,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -1466,6 +1469,36 @@ public class TestContainer {
       hashes.add(hash);
     }
     assertTrue(hashes.size() > 65_525);
+  }
+
+  @Test
+  public void hashCodeOfAShortBitmapMatchesTheFullBitmap() {
+    long[] shortWords = new long[] {0x11L, 0x22L};
+    int cardinality = Long.bitCount(shortWords[0]) + Long.bitCount(shortWords[1]);
+    BitmapContainer shortBitmap = new BitmapContainer(shortWords, cardinality);
+    long[] fullWords = new long[1024];
+    fullWords[0] = shortWords[0];
+    fullWords[1] = shortWords[1];
+    BitmapContainer fullBitmap = new BitmapContainer(fullWords, cardinality);
+    assertEquals(fullBitmap.hashCode(), shortBitmap.hashCode());
+
+    Set<BitmapContainer> set = new HashSet<>();
+    set.add(shortBitmap);
+    assertTrue(set.contains(shortBitmap));
+    assertEquals(shortBitmap.hashCode(), shortBitmap.toMappeableContainer().hashCode());
+
+    long[] longer = Arrays.copyOf(fullWords, 1025);
+    longer[1024] = -1L;
+    assertEquals(fullBitmap.hashCode(), new BitmapContainer(longer, cardinality).hashCode());
+
+    LongBuffer direct =
+        ByteBuffer.allocateDirect(2 * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).asLongBuffer();
+    direct.put(0, shortWords[0]);
+    direct.put(1, shortWords[1]);
+    assertEquals(shortBitmap.hashCode(), ContainerHash.hashBitmap(direct));
+
+    LongBuffer longView = LongBuffer.wrap(longer);
+    assertEquals(fullBitmap.hashCode(), ContainerHash.hashBitmap(longView));
   }
 
   private static List<BitSet> hashCodeTestSets() {
