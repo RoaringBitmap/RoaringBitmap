@@ -291,12 +291,19 @@ public class Roaring64BitmapSliceIndex {
   }
 
   private void setValueInternal(long columnId, long value, int populatedBits) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
+    // A column that is not stored yet only gains the bits of its value. remove()
+    // allocates a key even on a slice that does not hold that column.
+    boolean existed = this.ebM.contains(columnId);
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    int limit = existed ? Math.max(width, populatedBits) : width;
+    int depth = this.bitCount();
+    if (limit > depth) {
+      limit = depth;
+    }
+    for (int i = 0; i < limit; i += 1) {
       if ((value & (1L << i)) > 0) {
         this.bA[i].add(columnId);
-      } else if (i < populatedBits) {
-        // Slices above the bits written so far are empty. A remove there allocates
-        // a key for every earlier row when one later value widens the index.
+      } else if (existed && i < populatedBits) {
         this.bA[i].remove(columnId);
       }
     }
@@ -341,9 +348,8 @@ public class Roaring64BitmapSliceIndex {
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).max().getAsLong();
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
-    // Clears stay within bits that already hold a column. A wide value at the end
-    // does not make earlier rows clear empty slices. A repeated column still clears
-    // the bits its previous value set.
+    // A new column only gains bits. A column already stored still clears bits
+    // written so far. A wide first row does not make later columns remove.
     int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue, maxValue);
     for (Pair<Long, Long> pair : values) {

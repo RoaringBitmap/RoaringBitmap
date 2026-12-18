@@ -15,6 +15,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -111,6 +112,32 @@ public class BufferBSITest {
   }
 
   // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    List<Pair<Integer, Integer>> values = new ArrayList<>();
+    values.add(Pair.newPair(0, 1 << 20));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair(column, 1));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1 << 20, index.getValue(0).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1, index.getValue(column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 0), Pair.newPair(0, 1)));
+    Assertions.assertEquals(0, index.getValue(1).getKey());
+    Assertions.assertEquals(1, index.getValue(0).getKey());
+    Assertions.assertEquals(1, index.getValue(2).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+
+    index.setValue(3, 1 << 20);
+    index.setValue(3, 2);
+    Assertions.assertEquals(2, index.getValue(3).getKey());
+  }
+
   @Test
   public void setValuesBothLowersMinAndRaisesMax() {
     MutableBitSliceIndex index = new MutableBitSliceIndex();

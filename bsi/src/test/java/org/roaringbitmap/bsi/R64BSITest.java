@@ -154,6 +154,28 @@ public class R64BSITest {
   }
 
   @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    List<Pair<Long, Long>> values = new ArrayList<>();
+    values.add(Pair.newPair(0L, 1L << 40));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair((long) column, 1L));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1L << 40, index.getValue(0L).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1L, index.getValue((long) column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 0L), Pair.newPair(0L, 1L)));
+    Assertions.assertEquals(0L, index.getValue(1L).getKey());
+    Assertions.assertEquals(1L, index.getValue(0L).getKey());
+    Assertions.assertEquals(1L, index.getValue(2L).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+  }
+
+  @Test
   public void setValueClearsBitsAboveTheNewValue() {
     Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
     index.setValue(1L, 1L << 40);

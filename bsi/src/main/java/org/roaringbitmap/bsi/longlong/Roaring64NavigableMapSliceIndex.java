@@ -333,15 +333,25 @@ public class Roaring64NavigableMapSliceIndex {
    * SetValue sets a value for a given columnID.
    */
   public void setValue(long columnId, long value) {
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedBits);
   }
 
-  private void setValueInternal(long columnId, long value) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
+  private void setValueInternal(long columnId, long value, int populatedBits) {
+    // A column that is not stored yet only gains the bits of its value. removeLong()
+    // allocates a key even on a slice that does not hold that column.
+    boolean existed = this.ebM.contains(columnId);
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    int limit = existed ? Math.max(width, populatedBits) : width;
+    int depth = this.bitCount();
+    if (limit > depth) {
+      limit = depth;
+    }
+    for (int i = 0; i < limit; i += 1) {
       if ((value & (1L << i)) > 0) {
         this.bA[i].add(columnId);
-      } else {
+      } else if (existed && i < populatedBits) {
         this.bA[i].removeLong(columnId);
       }
     }
@@ -391,9 +401,17 @@ public class Roaring64NavigableMapSliceIndex {
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).max().getAsLong();
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
+    // A new column only gains bits. A column already stored still clears bits
+    // written so far. A wide first row does not make later columns remove.
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue, maxValue);
     for (Pair<Long, Long> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      long value = pair.getValue();
+      setValueInternal(pair.getKey(), value, populatedBits);
+      int bits = 64 - Long.numberOfLeadingZeros(value);
+      if (bits > populatedBits) {
+        populatedBits = bits;
+      }
     }
   }
 

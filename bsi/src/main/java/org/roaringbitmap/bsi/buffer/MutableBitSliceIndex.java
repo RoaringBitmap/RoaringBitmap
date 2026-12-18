@@ -140,15 +140,25 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
    * @param value the value for columnID
    */
   public void setValue(int columnId, int value) {
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedBits);
   }
 
-  private void setValueInternal(int columnId, int value) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
+  private void setValueInternal(int columnId, int value, int populatedBits) {
+    // A column that is not stored yet only gains the bits of its value. remove()
+    // allocates a key even on a slice that does not hold that column.
+    boolean existed = this.getExistenceBitmap().contains(columnId);
+    int width = Integer.SIZE - Integer.numberOfLeadingZeros(value);
+    int limit = existed ? Math.max(width, populatedBits) : width;
+    int depth = this.bitCount();
+    if (limit > depth) {
+      limit = depth;
+    }
+    for (int i = 0; i < limit; i += 1) {
       if ((value & (1 << i)) > 0) {
         this.getMutableSlice(i).add(columnId);
-      } else {
+      } else if (existed && i < populatedBits) {
         this.getMutableSlice(i).remove(columnId);
       }
     }
@@ -171,9 +181,15 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
       throw new IllegalArgumentException("wrong input values list");
     }
 
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue.getAsInt(), maxValue.getAsInt());
     for (Pair<Integer, Integer> pair : values) {
-      this.setValue(pair.getKey(), pair.getValue());
+      int value = pair.getValue();
+      setValueInternal(pair.getKey(), value, populatedBits);
+      int bits = Integer.SIZE - Integer.numberOfLeadingZeros(value);
+      if (bits > populatedBits) {
+        populatedBits = bits;
+      }
     }
   }
 
@@ -188,9 +204,17 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
         values.stream().mapToInt(Pair::getRight).filter(Objects::nonNull).max().getAsInt();
     int minValue =
         values.stream().mapToInt(Pair::getRight).filter(Objects::nonNull).min().getAsInt();
+    // A new column only gains bits. A column already stored still clears bits
+    // written so far. A wide first row does not make later columns remove.
+    int populatedBits = this.bitCount();
     ensureCapacityInternal(minValue, maxValue);
     for (Pair<Integer, Integer> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      int value = pair.getValue();
+      setValueInternal(pair.getKey(), value, populatedBits);
+      int bits = Integer.SIZE - Integer.numberOfLeadingZeros(value);
+      if (bits > populatedBits) {
+        populatedBits = bits;
+      }
     }
   }
 
