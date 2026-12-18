@@ -1126,8 +1126,9 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(DataInput in) throws IOException {
-    highLowContainer.deserialize(in);
-    removeEmpty();
+    HighLowContainer deserialized = new HighLowContainer();
+    deserialized.deserialize(in);
+    replaceAfterCleanup(deserialized);
   }
 
   /**
@@ -1142,8 +1143,15 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(ByteBuffer in) throws IOException {
-    highLowContainer.deserialize(in);
-    removeEmpty();
+    HighLowContainer deserialized = new HighLowContainer();
+    deserialized.deserialize(in);
+    replaceAfterCleanup(deserialized);
+  }
+
+  // removeEmpty runs before the swap, so a bad container index leaves the caller unchanged.
+  private void replaceAfterCleanup(HighLowContainer deserialized) {
+    removeEmpty(deserialized);
+    highLowContainer = deserialized;
   }
 
   /**
@@ -1151,13 +1159,13 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * However, it is possible that the serialized form may have come from another codebase (previous implementation or
    * different language), so it is prudent to enforce.
    */
-  private void removeEmpty() {
-    if (!highLowContainer.isEmpty()) {
-      KeyIterator keyIterator = highLowContainer.highKeyIterator();
+  private void removeEmpty(HighLowContainer highLow) {
+    if (!highLow.isEmpty()) {
+      KeyIterator keyIterator = highLow.highKeyIterator();
       while (keyIterator.hasNext()) {
         keyIterator.next();
         long containerIdx = keyIterator.currentContainerIdx();
-        Container container = highLowContainer.getContainer(containerIdx);
+        Container container = highLow.getContainer(containerIdx);
         if (container.isEmpty()) {
           keyIterator.remove();
         }

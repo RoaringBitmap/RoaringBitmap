@@ -227,6 +227,81 @@ public class TestRoaring64Bitmap {
     assertEquals(source, replaced);
   }
 
+  // A complete record whose leaf names a missing container. Cleanup used to run after install.
+  @Test
+  public void missingContainerOnDeserializeLeavesTheBitmapUntouched() throws IOException {
+    Roaring64Bitmap source = new Roaring64Bitmap();
+    source.addLong(1);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    source.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+    // tag, key count, leaf header, 6-byte key, then the little-endian container index.
+    int containerIdxAt = 1 + Long.BYTES + 4 + 6;
+    bytes[containerIdxAt + 4] = 1;
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(42);
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes))));
+    assertTrue(bitmap.validate());
+    assertEquals(1, bitmap.getLongCardinality());
+    assertTrue(bitmap.contains(42));
+
+    Roaring64Bitmap fromBuffer = new Roaring64Bitmap();
+    fromBuffer.addLong(42);
+    ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+    assertThrows(IndexOutOfBoundsException.class, () -> fromBuffer.deserialize(buffer));
+    assertTrue(fromBuffer.validate());
+    assertEquals(1, fromBuffer.getLongCardinality());
+    assertTrue(fromBuffer.contains(42));
+  }
+
+  @Test
+  public void deserializeDropsEmptyContainersAndKeepsTheRest() throws IOException {
+    HighLowContainer raw = new HighLowContainer();
+    raw.put(LongUtils.highPart(0), new ArrayContainer());
+    ArrayContainer values = new ArrayContainer();
+    values.add((char) 7);
+    raw.put(LongUtils.highPart(1L << 16), values);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    raw.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(99);
+    bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes)));
+    assertTrue(bitmap.validate());
+    assertEquals(1, bitmap.getLongCardinality());
+    assertTrue(bitmap.contains((1L << 16) | 7));
+    assertFalse(bitmap.contains(99));
+
+    Roaring64Bitmap fromBuffer = new Roaring64Bitmap();
+    fromBuffer.addLong(99);
+    fromBuffer.deserialize(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN));
+    assertTrue(fromBuffer.validate());
+    assertEquals(1, fromBuffer.getLongCardinality());
+    assertTrue(fromBuffer.contains((1L << 16) | 7));
+
+    HighLowContainer onlyEmpty = new HighLowContainer();
+    onlyEmpty.put(LongUtils.highPart(5), new ArrayContainer());
+    ByteArrayOutputStream emptyOutput = new ByteArrayOutputStream();
+    onlyEmpty.serialize(new DataOutputStream(emptyOutput));
+    Roaring64Bitmap cleared = new Roaring64Bitmap();
+    cleared.addLong(99);
+    cleared.deserialize(new DataInputStream(new ByteArrayInputStream(emptyOutput.toByteArray())));
+    assertTrue(cleared.isEmpty());
+    assertTrue(cleared.validate());
+
+    Roaring64Bitmap emptySource = new Roaring64Bitmap();
+    ByteArrayOutputStream emptyTag = new ByteArrayOutputStream();
+    emptySource.serialize(new DataOutputStream(emptyTag));
+    Roaring64Bitmap clearedByTag = new Roaring64Bitmap();
+    clearedByTag.addLong(99);
+    clearedByTag.deserialize(new DataInputStream(new ByteArrayInputStream(emptyTag.toByteArray())));
+    assertTrue(clearedByTag.isEmpty());
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
