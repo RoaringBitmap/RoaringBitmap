@@ -1487,6 +1487,10 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
               return;
             }
           }
+        } else {
+          // No remaining container can reach the target.
+          charIterator = null;
+          return;
         }
       }
 

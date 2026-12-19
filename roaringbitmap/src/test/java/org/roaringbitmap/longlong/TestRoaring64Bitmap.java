@@ -2172,6 +2172,42 @@ public class TestRoaring64Bitmap {
     bitmap.getReverseLongIteratorFrom(-1); // should not crash
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {1L << 16, 1L << 32, -1L})
+  public void testSkipPastTheLastContainer(long target) {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(0L, 1L, 2L);
+
+    PeekableLongIterator pii = bitmap.getLongIterator();
+    pii.advanceIfNeeded(target);
+
+    assertFalse(pii.hasNext());
+    assertThrows(IllegalStateException.class, pii::peekNext);
+  }
+
+  @Test
+  public void testSkipPastTheLastContainerAfterConsumingSome() {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(5L, 1L << 32, (1L << 32) + 7L);
+
+    PeekableLongIterator pii = bitmap.getLongIterator();
+    pii.advanceIfNeeded(1L << 32);
+    assertEquals(1L << 32, pii.next());
+    pii.advanceIfNeeded(2L << 32);
+
+    assertFalse(pii.hasNext());
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {(1L << 32) - 1, 0L})
+  public void testSkipReversePastTheLastContainer(long target) {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(1L << 32, (1L << 32) + 1);
+
+    PeekableLongIterator pii = bitmap.getReverseLongIterator();
+    pii.advanceIfNeeded(target);
+
+    assertFalse(pii.hasNext());
+    assertThrows(IllegalStateException.class, pii::peekNext);
+  }
+
   @Test
   public void testSkipReverseBelowEveryValueOfAnArrayContainer() {
     // the second container is array-backed and every value it holds is above the bound
