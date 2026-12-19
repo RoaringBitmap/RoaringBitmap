@@ -2769,6 +2769,30 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void testAddAfterAndWithCloneRemovedTheBucket() {
+    long x = 1L << 40;
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+      map.addLong(1L);
+      map.addLong(x);
+      Roaring64NavigableMap mask = new Roaring64NavigableMap(supplier);
+      mask.addLong(1L);
+      // the bucket that addLong used last is removed
+      map.and(mask);
+      map.addLong(x);
+      assertArrayEquals(new long[] {1L, x}, map.toArray());
+    }
+
+    // a clone does not have the empty bucket of its source
+    Roaring64NavigableMap source = Roaring64NavigableMap.bitmapOf(1L, x);
+    source.flip(x);
+    Roaring64NavigableMap map = Roaring64NavigableMap.bitmapOf(1L, x);
+    map.and(source.clone());
+    map.addLong(x);
+    assertArrayEquals(new long[] {1L, x}, map.toArray());
+  }
+
+  @Test
   public void testEqualsAndHashCodeIgnoreEmptyBuckets() {
     long x = (1L << 32) | 5;
     // the default supplier, as clone() does not keep the supplier

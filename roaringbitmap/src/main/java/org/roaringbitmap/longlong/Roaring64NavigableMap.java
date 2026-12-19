@@ -1103,6 +1103,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       if (lowBitmap2 == null) {
         // None of given high values are present in x2
         thisIterator.remove();
+        // addLong must not write to the removed bucket
+        latestAddedHigh = null;
       } else {
         BitmapDataProvider lowBitmap1 = e1.getValue();
 
@@ -2059,7 +2061,11 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return false;
     }
     Roaring64NavigableMap other = (Roaring64NavigableMap) obj;
-    // In-place operations may leave empty buckets behind: they hold no value, so ignore them
+    // An empty bucket holds no value, so it is the same as a missing one
+    if (highToBitmap.size() != other.highToBitmap.size()
+        && countNonEmptyBuckets() != other.countNonEmptyBuckets()) {
+      return false;
+    }
     int nonEmptyBuckets = 0;
     for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
       BitmapDataProvider bitmap = entry.getValue();
@@ -2070,12 +2076,18 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         nonEmptyBuckets++;
       }
     }
-    for (BitmapDataProvider bitmap : other.highToBitmap.values()) {
+    return nonEmptyBuckets == other.highToBitmap.size()
+        || nonEmptyBuckets == other.countNonEmptyBuckets();
+  }
+
+  private int countNonEmptyBuckets() {
+    int count = 0;
+    for (BitmapDataProvider bitmap : highToBitmap.values()) {
       if (!bitmap.isEmpty()) {
-        nonEmptyBuckets--;
+        count++;
       }
     }
-    return nonEmptyBuckets == 0;
+    return count;
   }
 
   /**
