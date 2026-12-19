@@ -35,9 +35,6 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
    */
   private RoaringBitmap ebM;
 
-  // True after getExistenceBitmap() shares ebM with the caller.
-  private boolean existencePublished;
-
   private Boolean runOptimized = false;
 
   /**
@@ -160,7 +157,6 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
    * GetExistenceBitmap returns a pointer to the underlying existence bitmap of the BSI
    */
   public RoaringBitmap getExistenceBitmap() {
-    this.existencePublished = true;
     return this.ebM;
   }
 
@@ -189,7 +185,6 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
     this.minValue = 0;
     this.ebM = null;
     this.bA = null;
-    this.existencePublished = false;
   }
 
   @Override
@@ -323,39 +318,16 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
         added |= 1L << i;
       }
     }
-    // Clear a stored bit the new value drops. A column missing from ebM has clean
-    // slices unless the caller removed it from the shared existence bitmap.
-    long clearMask = populated & ~valueBits;
-    boolean existed = false;
-    boolean repair = false;
-    boolean resolved = false;
-    if (clearMask != 0) {
-      existed = this.ebM.contains(columnId);
-      repair = !existed && this.existencePublished;
-      resolved = true;
-      long pending = clearMask;
-      while (pending != 0) {
-        int i = Long.numberOfTrailingZeros(pending);
-        if (i < depth && (existed || (repair && this.bA[i].contains(columnId)))) {
-          this.bA[i].remove(columnId);
-        }
-        pending &= pending - 1;
-      }
+    // Clear the stored bits that the new value drops. A column missing from ebM can still
+    // have bits, as callers can edit the existence bitmap and the slices.
+    long pending = populated & ~valueBits;
+    while (pending != 0) {
+      int i = Long.numberOfTrailingZeros(pending);
+      this.bA[i].remove(columnId);
+      pending &= pending - 1;
     }
-    if (depth > 64) {
-      for (int i = 64; i < depth; i++) {
-        if (this.bA[i].isEmpty()) {
-          continue;
-        }
-        if (!resolved) {
-          existed = this.ebM.contains(columnId);
-          repair = !existed && this.existencePublished;
-          resolved = true;
-        }
-        if (existed || (repair && this.bA[i].contains(columnId))) {
-          this.bA[i].remove(columnId);
-        }
-      }
+    for (int i = 64; i < depth; i++) {
+      this.bA[i].remove(columnId);
     }
     this.ebM.add(columnId);
     return populated | added;
@@ -482,7 +454,6 @@ public class RoaringBitmapSliceIndex implements BitmapSliceIndex {
     }
     bitSliceIndex.bA = cloneBA;
     bitSliceIndex.runOptimized = this.runOptimized;
-    bitSliceIndex.existencePublished = this.existencePublished;
 
     return bitSliceIndex;
   }

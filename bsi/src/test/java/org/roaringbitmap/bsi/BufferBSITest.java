@@ -710,4 +710,18 @@ public class BufferBSITest {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  public void testSetValueClearsBitsSetThroughASlice() {
+    MutableBitSliceIndex bsi = new MutableBitSliceIndex(0, 7);
+    bsi.setValue(1, 7);
+    bsi.getMutableSlice(2).add(5);
+    bsi.setValue(5, 1);
+    Assertions.assertEquals(1, (int) bsi.getValue(5).getKey());
+
+    bsi.addDigit(MutableRoaringBitmap.bitmapOf(6), 2);
+    bsi.setValues(Arrays.asList(Pair.newPair(6, 1), Pair.newPair(7, 2)));
+    Assertions.assertEquals(1, (int) bsi.getValue(6).getKey());
+    Assertions.assertEquals(2, (int) bsi.getValue(7).getKey());
+  }
 }

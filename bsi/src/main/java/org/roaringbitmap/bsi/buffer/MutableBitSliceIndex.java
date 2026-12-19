@@ -22,9 +22,6 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
 
   private boolean runOptimized;
 
-  // True after getExistenceBitmap() shares ebM with the caller.
-  private boolean existencePublished;
-
   /**
    * construct a new ImmutableBitSliceIndex from raw slice
    *
@@ -39,8 +36,6 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
     this.minValue = minValue;
     this.bA = bA;
     this.ebM = ebM;
-    // The caller keeps this bitmap and can remove columns from it.
-    this.existencePublished = true;
   }
 
   /**
@@ -130,13 +125,8 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
     }
   }
 
-  private MutableRoaringBitmap existence() {
-    return (MutableRoaringBitmap) this.ebM;
-  }
-
   public MutableRoaringBitmap getExistenceBitmap() {
-    this.existencePublished = true;
-    return this.existence();
+    return (MutableRoaringBitmap) this.ebM;
   }
 
   public MutableRoaringBitmap getMutableSlice(int i) {
@@ -181,41 +171,18 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
         added |= 1L << i;
       }
     }
-    // Clear a stored bit the new value drops. A column missing from ebM has clean
-    // slices unless the caller removed it from the shared existence bitmap.
-    long clearMask = populated & ~valueBits;
-    boolean existed = false;
-    boolean repair = false;
-    boolean resolved = false;
-    if (clearMask != 0) {
-      existed = this.existence().contains(columnId);
-      repair = !existed && this.existencePublished;
-      resolved = true;
-      long pending = clearMask;
-      while (pending != 0) {
-        int i = Long.numberOfTrailingZeros(pending);
-        if (i < depth && (existed || (repair && this.bA[i].contains(columnId)))) {
-          this.getMutableSlice(i).remove(columnId);
-        }
-        pending &= pending - 1;
-      }
+    // Clear the stored bits that the new value drops. A column missing from ebM can still
+    // have bits, as callers can edit the existence bitmap and the slices.
+    long pending = populated & ~valueBits;
+    while (pending != 0) {
+      int i = Long.numberOfTrailingZeros(pending);
+      this.getMutableSlice(i).remove(columnId);
+      pending &= pending - 1;
     }
-    if (depth > 64) {
-      for (int i = 64; i < depth; i++) {
-        if (this.bA[i].isEmpty()) {
-          continue;
-        }
-        if (!resolved) {
-          existed = this.existence().contains(columnId);
-          repair = !existed && this.existencePublished;
-          resolved = true;
-        }
-        if (existed || (repair && this.bA[i].contains(columnId))) {
-          this.getMutableSlice(i).remove(columnId);
-        }
-      }
+    for (int i = 64; i < depth; i++) {
+      this.getMutableSlice(i).remove(columnId);
     }
-    this.existence().add(columnId);
+    this.getExistenceBitmap().add(columnId);
     return populated | added;
   }
 
@@ -280,7 +247,7 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
       return;
     }
 
-    this.existence().or(otherBsi.existence());
+    this.getExistenceBitmap().or(otherBsi.getExistenceBitmap());
     if (otherBsi.bitCount() > this.bitCount()) {
       grow(otherBsi.bitCount());
     }
@@ -299,7 +266,7 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
       return 0;
     }
 
-    MutableRoaringBitmap minValuesId = existence();
+    MutableRoaringBitmap minValuesId = getExistenceBitmap();
     for (int i = bA.length - 1; i >= 0; i -= 1) {
       MutableRoaringBitmap tmp = MutableRoaringBitmap.andNot(minValuesId, bA[i]);
       if (!tmp.isEmpty()) {
@@ -315,7 +282,7 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
       return 0;
     }
 
-    MutableRoaringBitmap maxValuesId = existence();
+    MutableRoaringBitmap maxValuesId = getExistenceBitmap();
     for (int i = bA.length - 1; i >= 0; i -= 1) {
       MutableRoaringBitmap tmp = MutableRoaringBitmap.and(maxValuesId, bA[i]);
       if (!tmp.isEmpty()) {
@@ -367,7 +334,7 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
       }
     }
     this.bA = newBA;
-    this.existence().or(otherBsi.existence());
+    this.getExistenceBitmap().or(otherBsi.getExistenceBitmap());
     this.runOptimized = this.runOptimized || otherBsi.runOptimized;
     this.maxValue = Integer.max(this.maxValue, otherBsi.maxValue);
     this.minValue = Integer.min(this.minValue, otherBsi.minValue);
@@ -384,7 +351,6 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
     }
     bitSliceIndex.bA = cloneBA;
     bitSliceIndex.runOptimized = this.runOptimized;
-    bitSliceIndex.existencePublished = this.existencePublished;
 
     return bitSliceIndex;
   }
@@ -425,7 +391,6 @@ public class MutableBitSliceIndex extends BitSliceIndexBase implements BitmapSli
     this.minValue = 0;
     this.ebM = null;
     this.bA = null;
-    this.existencePublished = false;
   }
 
   public void deserialize(ByteBuffer buffer) throws IOException {
