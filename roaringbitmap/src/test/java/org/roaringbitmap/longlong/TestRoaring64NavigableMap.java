@@ -2860,6 +2860,203 @@ public class TestRoaring64NavigableMap {
     new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
   };
 
+  // legacy format: the signed flag, the bucket count, then each key followed by its 32-bit bitmap
+  private static byte[] legacyBuckets(int count, int[] keys, RoaringBitmap[] buckets)
+      throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    DataOutputStream out = new DataOutputStream(bytes);
+    out.writeBoolean(false);
+    out.writeInt(count);
+    for (int i = 0; i < keys.length; i++) {
+      out.writeInt(keys[i]);
+      buckets[i].serialize(out);
+    }
+    out.flush();
+    return bytes.toByteArray();
+  }
+
+  private static Roaring64NavigableMap readLegacy(byte[] bytes, BitmapDataProviderSupplier supplier)
+      throws IOException {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+    map.deserializeLegacy(new DataInputStream(new ByteArrayInputStream(bytes)));
+    return map;
+  }
+
+  @Test
+  public void testDeserializeLegacyRejectsDuplicateBucketKeys() throws IOException {
+    // a duplicate key used to replace the first bucket, silently losing {1}
+    byte[] bytes =
+        legacyBuckets(
+            2,
+            new int[] {7, 7},
+            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      assertThrows(IOException.class, () -> readLegacy(bytes, supplier));
+    }
+  }
+
+  @Test
+  public void testDeserializeLegacyRejectsDuplicateKeysOfEmptyBuckets() throws IOException {
+    RoaringBitmap empty = new RoaringBitmap();
+    RoaringBitmap one = RoaringBitmap.bitmapOf(1);
+    RoaringBitmap[][] inputs = {{empty, one}, {one, empty}, {empty, empty}};
+    for (RoaringBitmap[] buckets : inputs) {
+      byte[] bytes = legacyBuckets(2, new int[] {7, 7}, buckets);
+      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+        Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+        map.addLong(42L);
+        assertThrows(
+            IOException.class,
+            () -> map.deserializeLegacy(new DataInputStream(new ByteArrayInputStream(bytes))));
+        assertArrayEquals(new long[] {42L}, map.toArray());
+      }
+    }
+  }
+
+  @Test
+  public void testDeserializeKeepsZeroRunContainersForValidation() throws IOException {
+    // one 32-bit bitmap with a single run container that has no run
+    ByteBuffer bucket = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN);
+    bucket.putInt(12347); // cookie with run containers, and one container
+    bucket.put((byte) 1); // the container is a run container
+    bucket.putShort((short) 0); // key
+    bucket.putShort((short) 0); // cardinality - 1
+    bucket.putShort((short) 0); // number of runs
+
+    ByteBuffer legacy = ByteBuffer.allocate(20);
+    legacy.put((byte) 0).putInt(1).putInt(0).put(bucket.array());
+    ByteBuffer portable = ByteBuffer.allocate(23).order(ByteOrder.LITTLE_ENDIAN);
+    portable.putLong(1).putInt(0).put(bucket.array());
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      assertFalse(readLegacy(legacy.array(), supplier).validate());
+
+      Roaring64NavigableMap fromStream = new Roaring64NavigableMap(supplier);
+      fromStream.deserializePortable(
+          new DataInputStream(new ByteArrayInputStream(portable.array())));
+      assertFalse(fromStream.validate());
+
+      Roaring64NavigableMap fromBuffer = new Roaring64NavigableMap(supplier);
+      fromBuffer.deserializePortable(ByteBuffer.wrap(portable.array()));
+      assertFalse(fromBuffer.validate());
+    }
+  }
+
+  @Test
+  public void testAddAfterAndWithCloneRemovedTheBucket() {
+    long x = 1L << 40;
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+      map.addLong(1L);
+      map.addLong(x);
+      Roaring64NavigableMap mask = new Roaring64NavigableMap(supplier);
+      mask.addLong(1L);
+      // the bucket that addLong used last is removed
+      map.and(mask);
+      map.addLong(x);
+      assertArrayEquals(new long[] {1L, x}, map.toArray());
+    }
+
+    // a clone does not have the empty bucket of its source
+    Roaring64NavigableMap source = Roaring64NavigableMap.bitmapOf(1L, x);
+    source.flip(x);
+    Roaring64NavigableMap map = Roaring64NavigableMap.bitmapOf(1L, x);
+    map.and(source.clone());
+    map.addLong(x);
+    assertArrayEquals(new long[] {1L, x}, map.toArray());
+  }
+
+  @Test
+  public void testEqualsAndHashCodeIgnoreEmptyBuckets() {
+    long x = (1L << 32) | 5;
+    // the default supplier, as clone() does not keep the supplier
+    Roaring64NavigableMap expected = Roaring64NavigableMap.bitmapOf(1L);
+
+    Roaring64NavigableMap flipped = Roaring64NavigableMap.bitmapOf(1L, x);
+    flipped.flip(x);
+    Roaring64NavigableMap xored = Roaring64NavigableMap.bitmapOf(1L, x);
+    xored.xor(Roaring64NavigableMap.bitmapOf(x));
+    Roaring64NavigableMap subtracted = Roaring64NavigableMap.bitmapOf(1L, x);
+    subtracted.andNot(Roaring64NavigableMap.bitmapOf(x));
+    Roaring64NavigableMap intersected = Roaring64NavigableMap.bitmapOf(1L, x);
+    intersected.and(Roaring64NavigableMap.bitmapOf(1L, x + 1));
+
+    for (Roaring64NavigableMap map :
+        new Roaring64NavigableMap[] {flipped, xored, subtracted, intersected}) {
+      assertEquals(map, map.clone());
+      assertEquals(map.clone(), map);
+      assertEquals(map.hashCode(), map.clone().hashCode());
+      assertEquals(expected, map);
+      assertEquals(map, expected);
+      assertEquals(expected.hashCode(), map.hashCode());
+      // an empty bucket does not hide a difference
+      assertNotEquals(map, Roaring64NavigableMap.bitmapOf(1L, x));
+      assertNotEquals(Roaring64NavigableMap.bitmapOf(1L, x), map);
+      assertNotEquals(map, new Roaring64NavigableMap());
+      assertNotEquals(new Roaring64NavigableMap(), map);
+    }
+  }
+
+  @Test
+  public void testDeserializeLegacyRejectsNegativeBucketCount() throws IOException {
+    for (int count : new int[] {-1, Integer.MIN_VALUE}) {
+      byte[] bytes = legacyBuckets(count, new int[0], new RoaringBitmap[0]);
+      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+        assertThrows(IOException.class, () -> readLegacy(bytes, supplier));
+      }
+    }
+  }
+
+  @Test
+  public void testDeserializeLegacyDropsEmptyBuckets() throws IOException {
+    byte[] bytes =
+        legacyBuckets(
+            3,
+            new int[] {0, 1, 2},
+            new RoaringBitmap[] {
+              new RoaringBitmap(), RoaringBitmap.bitmapOf(5), new RoaringBitmap()
+            });
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      Roaring64NavigableMap map = readLegacy(bytes, supplier);
+      assertTrue(map.validate());
+      Roaring64NavigableMap expected = new Roaring64NavigableMap(supplier);
+      expected.addLong((1L << 32) | 5);
+      // an empty first or last bucket used to make first() and last() throw
+      assertEquals((1L << 32) | 5, map.first());
+      assertEquals((1L << 32) | 5, map.last());
+      assertEquals(expected, map);
+    }
+  }
+
+  @Test
+  public void testFailedDeserializeLegacyLeavesTheBitmapUnchanged() throws IOException {
+    byte[] valid =
+        legacyBuckets(
+            2,
+            new int[] {0, 3},
+            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
+    byte[][] malformed = {
+      Arrays.copyOf(valid, valid.length - 1),
+      legacyBuckets(
+          2,
+          new int[] {3, 3},
+          new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)})
+    };
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      for (byte[] bytes : malformed) {
+        // signed longs, unlike the input
+        Roaring64NavigableMap map = new Roaring64NavigableMap(true, supplier);
+        map.addLong(42L);
+        map.addLong(Long.MIN_VALUE);
+        assertThrows(
+            IOException.class,
+            () -> map.deserializeLegacy(new DataInputStream(new ByteArrayInputStream(bytes))));
+        assertArrayEquals(new long[] {Long.MIN_VALUE, 42L}, map.toArray());
+        assertEquals(2, map.getLongCardinality());
+        assertEquals(42L, map.select(1));
+      }
+    }
+  }
+
   @Test
   public void testDeserializePortableRejectsDuplicateBucketKeys() throws IOException {
     // a duplicate key used to replace the first bucket, silently losing {1}

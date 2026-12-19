@@ -1202,6 +1202,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       if (lowBitmap2 == null) {
         // None of given high values are present in x2
         thisIterator.remove();
+        // addLong must not write to the removed bucket
+        latestAddedHigh = null;
       } else {
         BitmapDataProvider lowBitmap1 = e1.getValue();
 
@@ -1857,19 +1859,23 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserializeLegacy(DataInput in) throws IOException {
-    this.clear();
-
-    signedLongs = in.readBoolean();
+    boolean deserializedSignedLongs = in.readBoolean();
 
     int nbHighs = in.readInt();
-
-    // Other NavigableMap may accept a target capacity
-    if (signedLongs) {
-      highToBitmap = new TreeMap<>();
-    } else {
-      highToBitmap = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    if (nbHighs < 0) {
+      throw new IOException("Invalid legacy serialization bucket count");
     }
 
+    // Build into a separate map, so that a malformed input leaves this bitmap unchanged
+    // Other NavigableMap may accept a target capacity
+    NavigableMap<Integer, BitmapDataProvider> deserialized;
+    if (deserializedSignedLongs) {
+      deserialized = new TreeMap<>();
+    } else {
+      deserialized = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    }
+
+    boolean hasEmptyBucket = false;
     for (int i = 0; i < nbHighs; i++) {
       int high = in.readInt();
       BitmapDataProvider provider = newRoaringBitmap();
@@ -1881,9 +1887,19 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
       }
 
-      highToBitmap.put(high, provider);
+      // Empty buckets are kept until the end, so that their keys count as duplicates too
+      if (deserialized.put(high, provider) != null) {
+        throw new IOException("Bucket keys must be distinct");
+      }
+      hasEmptyBucket |= provider.isEmpty();
+    }
+    if (hasEmptyBucket) {
+      // drop empty buckets, as deserializePortable does: they hold no value
+      deserialized.values().removeIf(BitmapDataProvider::isEmpty);
     }
 
+    signedLongs = deserializedSignedLongs;
+    highToBitmap = deserialized;
     resetPerfHelpers();
   }
 
@@ -1983,7 +1999,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       int high,
       BitmapDataProvider provider) {
     // skip empty buckets, as Roaring64Bitmap does: they hold no value
-    if (provider.getLongCardinality() > 0) {
+    // A bucket with a malformed container of cardinality 0 is kept, for validate() to reject it
+    if (!provider.isEmpty()) {
       deserialized.put(high, provider);
     }
   }
@@ -2189,7 +2206,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     // a sum, because equal bitmaps may order their keys differently (signed or unsigned)
     int hashCode = 0;
     for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
-      hashCode += ContainerHash.hashEntry(entry.getKey(), entry.getValue().hashCode());
+      // in-place operations may leave empty buckets behind: equals ignores them
+      if (!entry.getValue().isEmpty()) {
+        hashCode += ContainerHash.hashEntry(entry.getKey(), entry.getValue().hashCode());
+      }
     }
     return hashCode;
   }
@@ -2206,7 +2226,33 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return false;
     }
     Roaring64NavigableMap other = (Roaring64NavigableMap) obj;
-    return highToBitmap.equals(other.highToBitmap);
+    // An empty bucket holds no value, so it is the same as a missing one
+    if (highToBitmap.size() != other.highToBitmap.size()
+        && countNonEmptyBuckets() != other.countNonEmptyBuckets()) {
+      return false;
+    }
+    int nonEmptyBuckets = 0;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      BitmapDataProvider bitmap = entry.getValue();
+      if (!bitmap.isEmpty()) {
+        if (!bitmap.equals(other.highToBitmap.get(entry.getKey()))) {
+          return false;
+        }
+        nonEmptyBuckets++;
+      }
+    }
+    return nonEmptyBuckets == other.highToBitmap.size()
+        || nonEmptyBuckets == other.countNonEmptyBuckets();
+  }
+
+  private int countNonEmptyBuckets() {
+    int count = 0;
+    for (BitmapDataProvider bitmap : highToBitmap.values()) {
+      if (!bitmap.isEmpty()) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /**
