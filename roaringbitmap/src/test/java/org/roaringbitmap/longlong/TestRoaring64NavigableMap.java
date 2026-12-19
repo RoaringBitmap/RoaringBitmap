@@ -2296,7 +2296,7 @@ public class TestRoaring64NavigableMap {
     Assertions.assertTrue(x.getHighToBitmap().values().iterator().next() instanceof RoaringBitmap);
 
     // Based on MutableRoaringBitmap
-    Roaring64NavigableMap y = Roaring64NavigableMap.bitmapOf(4L);
+    Roaring64NavigableMap y = Roaring64NavigableMap.bitmapOf(4L, 123L);
     Assertions.assertTrue(y.getHighToBitmap().values().iterator().next() instanceof RoaringBitmap);
 
     {
@@ -2304,7 +2304,7 @@ public class TestRoaring64NavigableMap {
 
       BitmapDataProvider singleBitmap = x.getHighToBitmap().values().iterator().next();
       Assertions.assertTrue(singleBitmap instanceof RoaringBitmap);
-      Assertions.assertTrue(singleBitmap.isEmpty());
+      assertArrayEquals(new long[] {123L}, x.toArray());
     }
   }
 
@@ -2321,10 +2321,11 @@ public class TestRoaring64NavigableMap {
 
     {
       Roaring64NavigableMap result = Roaring64NavigableMap.and(x, y);
-
-      BitmapDataProvider singleBitmap = result.getHighToBitmap().values().iterator().next();
-      Assertions.assertTrue(singleBitmap instanceof RoaringBitmap);
-      Assertions.assertTrue(singleBitmap.isEmpty());
+      // A shared high with no common values is not stored.
+      assertEquals(new Roaring64NavigableMap(), result);
+      assertEquals(0, result.getHighToBitmap().size());
+      assertThrows(NoSuchElementException.class, result::first);
+      assertThrows(NoSuchElementException.class, result::last);
     }
   }
 
@@ -2383,6 +2384,432 @@ public class TestRoaring64NavigableMap {
 
     Assertions.assertThrows(
         UnsupportedOperationException.class, () -> Roaring64NavigableMap.and(x, y));
+  }
+
+  private static void assertSameAsFreshMap(
+      BitmapDataProviderSupplier supplier, Roaring64NavigableMap actual, long... values) {
+    Roaring64NavigableMap fresh = new Roaring64NavigableMap(supplier);
+    for (long value : values) {
+      fresh.addLong(value);
+    }
+    // Compare before any query, as a query may drop empty buckets
+    assertEquals(fresh, actual);
+    assertEquals(actual, fresh);
+    assertEquals(fresh.hashCode(), actual.hashCode());
+    if (supplier instanceof RoaringBitmapSupplier) {
+      // clone always uses RoaringBitmap, which is never equal to a MutableRoaringBitmap
+      assertEquals(actual, actual.clone());
+    }
+    if (values.length > 0) {
+      assertEquals(values[0], actual.first());
+      assertEquals(values[values.length - 1], actual.last());
+    }
+    assertEquals(values.length, actual.getLongCardinality());
+    assertArrayEquals(values, actual.toArray());
+  }
+
+  @Test
+  public void inPlaceOperationsDropEmptiedBuckets() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    long low = 1L;
+    long middle = 1L << 40;
+    long high = 1L << 41;
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      for (long removed : new long[] {low, middle, high}) {
+        long[] kept = {removed == low ? middle : low, removed == high ? middle : high};
+
+        Roaring64NavigableMap removedMap = new Roaring64NavigableMap(supplier);
+        removedMap.addLong(removed);
+        // shares every bucket with the map, but not the removed value
+        Roaring64NavigableMap keptMap = new Roaring64NavigableMap(supplier);
+        keptMap.addLong(removed + 1);
+        for (long value : kept) {
+          keptMap.addLong(value);
+        }
+
+        for (int operation = 0; operation < 3; operation++) {
+          Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+          map.add(low, middle, high);
+          // the removed bucket is the latest one used by addLong
+          map.addLong(removed);
+          if (operation == 0) {
+            map.xor(removedMap);
+          } else if (operation == 1) {
+            map.andNot(removedMap);
+          } else {
+            map.and(keptMap);
+          }
+          assertSameAsFreshMap(supplier, map, kept);
+
+          map.addLong(removed);
+          assertSameAsFreshMap(supplier, map, low, middle, high);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void addAfterAndRemovedTheBucket() {
+    Roaring64NavigableMap map = Roaring64NavigableMap.bitmapOf(1L, 1L << 40);
+    map.and(Roaring64NavigableMap.bitmapOf(1L));
+    map.addLong(1L << 40);
+    assertSameAsFreshMap(new RoaringBitmapSupplier(), map, 1L, 1L << 40);
+  }
+
+  @Test
+  public void emptiedMapEqualsNewMap() {
+    Roaring64NavigableMap map = Roaring64NavigableMap.bitmapOf(1L, 1L << 40);
+    map.xor(Roaring64NavigableMap.bitmapOf(1L, 1L << 40));
+    assertTrue(map.isEmpty());
+    assertSameAsFreshMap(new RoaringBitmapSupplier(), map);
+  }
+
+  @Test
+  public void equalsAndHashCodeIgnoreEmptyBuckets() {
+    Roaring64NavigableMap expected = Roaring64NavigableMap.bitmapOf(1L);
+    Roaring64NavigableMap map = Roaring64NavigableMap.bitmapOf(1L);
+    map.getHighToBitmap().put(5, new RoaringBitmap());
+    assertEquals(expected, map);
+    assertEquals(map, expected);
+    assertEquals(expected.hashCode(), map.hashCode());
+
+    map.getHighToBitmap().put(5, RoaringBitmap.bitmapOf(1));
+    assertNotEquals(expected, map);
+    assertNotEquals(map, expected);
+  }
+
+  @Test
+  public void signedOrKeepsValuesAfterNegativeBucketIsRemoved() {
+    long neg = -1L;
+    long pos = 1L << 32;
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap left = new Roaring64NavigableMap(true, supplier);
+      left.addLong(neg);
+      left.addLong(pos);
+      left.addLong(pos + 1);
+      Roaring64NavigableMap right = new Roaring64NavigableMap(true, supplier);
+      right.addLong(neg);
+      right.addLong(pos + 2);
+      Roaring64NavigableMap dropNeg = new Roaring64NavigableMap(true, supplier);
+      dropNeg.addLong(neg);
+      right.andNot(dropNeg);
+
+      assertContainsAll(Roaring64NavigableMap.or(left, right), neg, pos, pos + 1, pos + 2);
+      assertContainsAll(Roaring64NavigableMap.or(right, left), neg, pos, pos + 1, pos + 2);
+      assertEquals(3, left.getLongCardinality());
+      assertEquals(1, right.getLongCardinality());
+
+      Roaring64NavigableMap leftAnd = new Roaring64NavigableMap(true, supplier);
+      leftAnd.addLong(neg);
+      leftAnd.addLong(pos);
+      Roaring64NavigableMap rightAnd = new Roaring64NavigableMap(true, supplier);
+      rightAnd.addLong(neg);
+      rightAnd.addLong(pos);
+      rightAnd.xor(dropNeg);
+      assertEquals(1, Roaring64NavigableMap.andCardinality(leftAnd, rightAnd));
+      assertEquals(1, Roaring64NavigableMap.andCardinality(rightAnd, leftAnd));
+      assertEquals(2, leftAnd.getLongCardinality());
+      assertTrue(leftAnd.contains(neg));
+    }
+  }
+
+  @Test
+  public void mixedOrderOrAndCardinality() {
+    long neg = -1L;
+    long pos = 1L << 32;
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap signed = new Roaring64NavigableMap(true, supplier);
+      signed.addLong(neg);
+      signed.addLong(pos);
+      Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false, supplier);
+      unsigned.addLong(neg);
+      unsigned.addLong(pos + 3);
+
+      assertContainsAll(Roaring64NavigableMap.or(signed, unsigned), neg, pos, pos + 3);
+      assertContainsAll(Roaring64NavigableMap.or(unsigned, signed), neg, pos, pos + 3);
+      assertEquals(1, Roaring64NavigableMap.andCardinality(signed, unsigned));
+      assertEquals(1, Roaring64NavigableMap.andCardinality(unsigned, signed));
+      assertEquals(2, signed.getLongCardinality());
+      assertEquals(2, unsigned.getLongCardinality());
+    }
+  }
+
+  @Test
+  public void staticAndNotDoesNotAliasLeft() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap left = new Roaring64NavigableMap(supplier);
+      left.addLong(1L);
+      left.addLong(1L << 40);
+      Roaring64NavigableMap right = new Roaring64NavigableMap(supplier);
+      right.addLong(1L << 40);
+      Roaring64NavigableMap diff = Roaring64NavigableMap.andNot(left, right);
+      diff.removeLong(1L);
+      diff.addLong(99);
+      assertTrue(left.contains(1L));
+      assertTrue(left.contains(1L << 40));
+      assertEquals(2, left.getLongCardinality());
+      assertFalse(left.contains(99));
+      assertFalse(diff.contains(1L << 40));
+
+      Roaring64NavigableMap emptiedRight = new Roaring64NavigableMap(supplier);
+      emptiedRight.addLong(1L << 40);
+      emptiedRight.xor(right);
+      assertTrue(emptiedRight.isEmpty());
+      Roaring64NavigableMap copied = Roaring64NavigableMap.andNot(left, emptiedRight);
+      copied.removeLong(1L);
+      copied.addLong(7L);
+      assertTrue(left.contains(1L));
+      assertEquals(2, left.getLongCardinality());
+      assertFalse(left.contains(7L));
+    }
+  }
+
+  @Test
+  public void staticOrSkipsEmptyBuckets() {
+    Roaring64NavigableMap withEmpty = Roaring64NavigableMap.bitmapOf(1L);
+    withEmpty.getHighToBitmap().put(5, new RoaringBitmap());
+    Roaring64NavigableMap union =
+        Roaring64NavigableMap.or(withEmpty, Roaring64NavigableMap.bitmapOf(1L << 40));
+    assertEquals(Roaring64NavigableMap.bitmapOf(1L, 1L << 40), union);
+    // The empty high is not part of the union
+    assertEquals(2, union.getHighToBitmap().size());
+    assertEquals(1, withEmpty.getLongCardinality());
+  }
+
+  @Test
+  public void orOfEmptyIntersectionKeepsHashCode() {
+    Roaring64NavigableMap inter =
+        Roaring64NavigableMap.and(
+            Roaring64NavigableMap.bitmapOf(1L), Roaring64NavigableMap.bitmapOf(2L));
+    Roaring64NavigableMap fresh = new Roaring64NavigableMap();
+    fresh.or(inter);
+    assertEquals(inter, fresh);
+    assertEquals(inter.hashCode(), fresh.hashCode());
+    assertEquals(new Roaring64NavigableMap().hashCode(), fresh.hashCode());
+
+    Roaring64NavigableMap lazy = new Roaring64NavigableMap();
+    lazy.naivelazyor(inter);
+    lazy.repairAfterLazy();
+    assertEquals(inter.hashCode(), lazy.hashCode());
+  }
+
+  @Test
+  public void andCardinalityAboveSignedInt() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addRange(0, 1L << 31);
+    assertEquals(1L << 31, Roaring64NavigableMap.andCardinality(map, map));
+
+    Roaring64NavigableMap full = new Roaring64NavigableMap();
+    full.addRange(0, 1L << 32);
+    assertEquals(1L << 32, Roaring64NavigableMap.andCardinality(full, full));
+
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    mutable.addRange(0, 1L << 31);
+    assertEquals(1L << 31, Roaring64NavigableMap.andCardinality(mutable, mutable));
+  }
+
+  @Test
+  public void staticAndNotKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    left.addLong(1L << 40);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L);
+    Roaring64NavigableMap diff = Roaring64NavigableMap.andNot(left, right);
+    diff.addLong(1L);
+    assertEquals(2, diff.getLongCardinality());
+    Roaring64NavigableMap again = Roaring64NavigableMap.and(diff, left);
+    assertTrue(again.contains(1L));
+    assertTrue(again.contains(1L << 40));
+  }
+
+  @Test
+  public void staticOrKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L << 40);
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(left, right);
+    union.flip(1L);
+    assertFalse(union.contains(1L));
+    assertEquals(1, union.getHighToBitmap().size());
+    union.addLong(1L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, left));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, right));
+    assertTrue(union.contains(1L));
+    assertTrue(union.contains(1L << 40));
+    assertEquals(2L, union.getLongCardinality());
+  }
+
+  @Test
+  public void staticAndKeepsMutableSupplier() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    left.addLong(1L);
+    left.addLong(2L);
+    Roaring64NavigableMap right = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    right.addLong(1L);
+    Roaring64NavigableMap inter = Roaring64NavigableMap.and(left, right);
+    inter.flip(1L);
+    inter.addLong(1L);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(inter, left));
+    assertTrue(inter.contains(1L));
+    assertFalse(inter.contains(2L));
+  }
+
+  @Test
+  public void staticAndDropsEmptyBuckets() {
+    Roaring64NavigableMap left = Roaring64NavigableMap.bitmapOf(1L, 1L << 32);
+    Roaring64NavigableMap right = Roaring64NavigableMap.bitmapOf(2L, (1L << 32) | 3L);
+    Roaring64NavigableMap inter = Roaring64NavigableMap.and(left, right);
+    assertTrue(inter.isEmpty());
+    assertEquals(0, inter.getHighToBitmap().size());
+    assertThrows(NoSuchElementException.class, inter::first);
+    assertThrows(NoSuchElementException.class, inter::last);
+
+    right.addLong(1L);
+    Roaring64NavigableMap partial = Roaring64NavigableMap.and(left, right);
+    assertEquals(Roaring64NavigableMap.bitmapOf(1L), partial);
+    assertEquals(1, partial.getHighToBitmap().size());
+    assertEquals(1L, partial.first());
+    assertEquals(1L, partial.last());
+  }
+
+  // A map can hold both bitmap classes after an in-place or. New buckets still come from the
+  // supplier, so the map keeps working with maps of the same supplier.
+  private static void assertNewBucketsWorkWithDefaultMaps(Roaring64NavigableMap map) {
+    long value = 5L << 32;
+    map.addLong(value);
+    map.and(Roaring64NavigableMap.bitmapOf(value));
+    assertArrayEquals(new long[] {value}, map.toArray());
+  }
+
+  private static Roaring64NavigableMap mutableMapOf(long... values) {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    for (long value : values) {
+      map.addLong(value);
+    }
+    return map;
+  }
+
+  @Test
+  public void clearingAMapOfBothBitmapClassesKeepsTheSupplier() {
+    Roaring64NavigableMap intersected = Roaring64NavigableMap.bitmapOf(0);
+    intersected.or(mutableMapOf(1L << 32));
+    intersected.and(new Roaring64NavigableMap());
+    assertNewBucketsWorkWithDefaultMaps(intersected);
+
+    Roaring64NavigableMap subtracted = Roaring64NavigableMap.bitmapOf(0);
+    subtracted.or(mutableMapOf(1L << 32));
+    Roaring64NavigableMap mask = Roaring64NavigableMap.bitmapOf(0);
+    mask.or(mutableMapOf(1L << 32));
+    subtracted.andNot(mask);
+    assertNewBucketsWorkWithDefaultMaps(subtracted);
+  }
+
+  @Test
+  public void staticOrOfDifferentSuppliersUsesTheDefaultSupplier() {
+    Roaring64NavigableMap imported = mutableMapOf(0);
+    imported.or(Roaring64NavigableMap.bitmapOf(1L << 32));
+    Roaring64NavigableMap heapOnly = Roaring64NavigableMap.andNot(imported, mutableMapOf(0));
+    assertNewBucketsWorkWithDefaultMaps(
+        Roaring64NavigableMap.or(heapOnly, Roaring64NavigableMap.bitmapOf(2L << 32)));
+  }
+
+  @Test
+  public void flipRemovesEmptiedBucket() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+      map.addLong(1L);
+      map.flip(1L);
+      assertTrue(map.isEmpty());
+      assertEquals(new Roaring64NavigableMap(supplier), map);
+      assertThrows(NoSuchElementException.class, map::first);
+      assertThrows(NoSuchElementException.class, map::last);
+
+      map.addLong(1L);
+      map.addLong(1L << 40);
+      map.flip(1L);
+      assertFalse(map.contains(1L));
+      assertTrue(map.contains(1L << 40));
+      assertEquals(1, map.getHighToBitmap().size());
+      assertEquals(1L << 40, map.first());
+      assertEquals(1L << 40, map.last());
+    }
+  }
+
+  @Test
+  public void firstAndLastSkipEmptyExtremeBuckets() {
+    long value = 1L << 32;
+    Roaring64NavigableMap unsigned = Roaring64NavigableMap.bitmapOf(value);
+    unsigned.getHighToBitmap().put(0, new RoaringBitmap());
+    unsigned.getHighToBitmap().put(-1, new RoaringBitmap());
+    assertEquals(value, unsigned.first());
+    assertEquals(value, unsigned.last());
+
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    signed.addLong(1L);
+    signed.getHighToBitmap().put(-1, new RoaringBitmap());
+    assertEquals(1L, signed.first());
+    assertEquals(1L, signed.last());
+  }
+
+  @Test
+  public void xorToggleRestoresCancelledBuckets() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+      Roaring64NavigableMap mask = new Roaring64NavigableMap(supplier);
+      for (int i = 0; i < 32; i++) {
+        long value = ((long) i) << 32;
+        map.addLong(value);
+        mask.addLong(value);
+      }
+      map.xor(mask);
+      assertEquals(new Roaring64NavigableMap(supplier), map);
+      map.xor(mask);
+      assertEquals(32, map.getLongCardinality());
+      for (int i = 0; i < 32; i++) {
+        assertTrue(map.contains(((long) i) << 32));
+      }
+      assertEquals(32, mask.getLongCardinality());
+
+      Roaring64NavigableMap dense = new Roaring64NavigableMap(supplier);
+      Roaring64NavigableMap denseMask = new Roaring64NavigableMap(supplier);
+      for (int i = 0; i < 5000; i++) {
+        dense.addLong(i);
+        denseMask.addLong(i);
+      }
+      dense.xor(denseMask);
+      assertEquals(new Roaring64NavigableMap(supplier), dense);
+      dense.xor(denseMask);
+      assertEquals(5000, dense.getLongCardinality());
+      assertEquals(5000, denseMask.getLongCardinality());
+      assertEquals(0, dense.select(0));
+      assertEquals(4999, dense.select(4999));
+    }
+  }
+
+  private static void assertContainsAll(Roaring64NavigableMap map, long... values) {
+    assertEquals(values.length, map.getLongCardinality());
+    for (long value : values) {
+      assertTrue(map.contains(value));
+    }
   }
 
   @Test
@@ -2877,9 +3304,8 @@ public class TestRoaring64NavigableMap {
     Roaring64NavigableMap map = new Roaring64NavigableMap(true, true);
     map.addLong(1L);
     map.addLong((2L << 32) | 3L);
-    map.addLong(5L << 32);
-    map.flip(5L << 32);
-    assertTrue(map.getHighToBitmap().containsKey(5));
+    // operations drop the buckets they empty, so insert an empty one from outside
+    map.getHighToBitmap().put(5, new RoaringBitmap());
     LongIterator it = map.getLongIterator();
     long rank = 0;
     while (it.hasNext()) {
