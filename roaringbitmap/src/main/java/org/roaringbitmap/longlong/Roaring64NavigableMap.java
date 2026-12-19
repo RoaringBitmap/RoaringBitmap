@@ -60,6 +60,11 @@ import java.util.stream.StreamSupport;
 // @Beta: this class is still in early stage. Its API may change and has not proofed itself as
 // bug-proof
 public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProvider {
+
+  // Default id of this class in RoaringBitmap 1.6.31. stream() and
+  // deserializePortable(ByteBuffer) must not change it.
+  private static final long serialVersionUID = 8468077649095883141L;
+
   // The initial format of Roaring64NavigableMap
   // 1: a boolean indicating if we process signed or unsigned longs
   // 2: an int indicating the umber of highToLow buckets
