@@ -1097,11 +1097,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   @Override
   public int hashCode() {
-    int hash = 0;
-    for (int k = 0; k < nbrruns * 2; ++k) {
-      hash += 31 * hash + valueslength[k];
-    }
-    return hash;
+    return ContainerHash.hashRuns(valueslength, nbrruns);
   }
 
   @Override
@@ -1543,7 +1539,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   @Override
   public Container ior(RunContainer x) {
-    if (isFull()) {
+    if (x == this || isFull()) {
       return this;
     }
 

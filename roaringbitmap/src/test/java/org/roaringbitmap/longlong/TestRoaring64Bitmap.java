@@ -5,6 +5,7 @@ import static org.roaringbitmap.Util.toUnsignedLong;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.ABSENT;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.PRESENT;
 
+import org.roaringbitmap.RelativeRangeConsumer;
 import org.roaringbitmap.RoaringBitmap;
 import org.roaringbitmap.TestAdversarialInputs;
 import org.roaringbitmap.ValidationRangeConsumer;
@@ -178,6 +179,128 @@ public class TestRoaring64Bitmap {
     Roaring64Bitmap deserBBOne = new Roaring64Bitmap();
     deserBBOne.deserialize(byteBuffer);
     Assertions.assertEquals(select2, deserBBOne.select(2));
+  }
+
+  // A short input used to install the ART and leave the container list empty.
+  @Test
+  public void truncatedDeserializeLeavesTheBitmapUntouched() throws IOException {
+    Roaring64Bitmap source = new Roaring64Bitmap();
+    source.addLong(1);
+    source.addLong(1L << 32);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    source.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+
+    boolean failed = false;
+    for (int len = 0; len < bytes.length; len++) {
+      Roaring64Bitmap bitmap = new Roaring64Bitmap();
+      bitmap.addLong(42);
+      try {
+        bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes, 0, len)));
+      } catch (Exception e) {
+        failed = true;
+        assertTrue(bitmap.validate());
+        assertEquals(1, bitmap.getLongCardinality());
+        assertTrue(bitmap.contains(42));
+      }
+    }
+    assertTrue(failed);
+
+    failed = false;
+    for (int len = 0; len < bytes.length; len++) {
+      Roaring64Bitmap bitmap = new Roaring64Bitmap();
+      bitmap.addLong(42);
+      ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, len).order(ByteOrder.LITTLE_ENDIAN);
+      try {
+        bitmap.deserialize(buffer);
+      } catch (Exception e) {
+        failed = true;
+        assertTrue(bitmap.validate());
+        assertEquals(1, bitmap.getLongCardinality());
+        assertTrue(bitmap.contains(42));
+      }
+    }
+    assertTrue(failed);
+
+    Roaring64Bitmap replaced = new Roaring64Bitmap();
+    replaced.addLong(42);
+    replaced.deserialize(new DataInputStream(new ByteArrayInputStream(bytes)));
+    assertEquals(source, replaced);
+  }
+
+  // A complete record whose leaf names a missing container. Cleanup used to run after install.
+  @Test
+  public void missingContainerOnDeserializeLeavesTheBitmapUntouched() throws IOException {
+    Roaring64Bitmap source = new Roaring64Bitmap();
+    source.addLong(1);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    source.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+    // tag, key count, leaf header, 6-byte key, then the little-endian container index.
+    int containerIdxAt = 1 + Long.BYTES + 4 + 6;
+    bytes[containerIdxAt + 4] = 1;
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(42);
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes))));
+    assertTrue(bitmap.validate());
+    assertEquals(1, bitmap.getLongCardinality());
+    assertTrue(bitmap.contains(42));
+
+    Roaring64Bitmap fromBuffer = new Roaring64Bitmap();
+    fromBuffer.addLong(42);
+    ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+    assertThrows(IndexOutOfBoundsException.class, () -> fromBuffer.deserialize(buffer));
+    assertTrue(fromBuffer.validate());
+    assertEquals(1, fromBuffer.getLongCardinality());
+    assertTrue(fromBuffer.contains(42));
+  }
+
+  @Test
+  public void deserializeDropsEmptyContainersAndKeepsTheRest() throws IOException {
+    HighLowContainer raw = new HighLowContainer();
+    raw.put(LongUtils.highPart(0), new ArrayContainer());
+    ArrayContainer values = new ArrayContainer();
+    values.add((char) 7);
+    raw.put(LongUtils.highPart(1L << 16), values);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    raw.serialize(new DataOutputStream(output));
+    byte[] bytes = output.toByteArray();
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(99);
+    bitmap.deserialize(new DataInputStream(new ByteArrayInputStream(bytes)));
+    assertTrue(bitmap.validate());
+    assertEquals(1, bitmap.getLongCardinality());
+    assertTrue(bitmap.contains((1L << 16) | 7));
+    assertFalse(bitmap.contains(99));
+
+    Roaring64Bitmap fromBuffer = new Roaring64Bitmap();
+    fromBuffer.addLong(99);
+    fromBuffer.deserialize(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN));
+    assertTrue(fromBuffer.validate());
+    assertEquals(1, fromBuffer.getLongCardinality());
+    assertTrue(fromBuffer.contains((1L << 16) | 7));
+
+    HighLowContainer onlyEmpty = new HighLowContainer();
+    onlyEmpty.put(LongUtils.highPart(5), new ArrayContainer());
+    ByteArrayOutputStream emptyOutput = new ByteArrayOutputStream();
+    onlyEmpty.serialize(new DataOutputStream(emptyOutput));
+    Roaring64Bitmap cleared = new Roaring64Bitmap();
+    cleared.addLong(99);
+    cleared.deserialize(new DataInputStream(new ByteArrayInputStream(emptyOutput.toByteArray())));
+    assertTrue(cleared.isEmpty());
+    assertTrue(cleared.validate());
+
+    Roaring64Bitmap emptySource = new Roaring64Bitmap();
+    ByteArrayOutputStream emptyTag = new ByteArrayOutputStream();
+    emptySource.serialize(new DataOutputStream(emptyTag));
+    Roaring64Bitmap clearedByTag = new Roaring64Bitmap();
+    clearedByTag.addLong(99);
+    clearedByTag.deserialize(new DataInputStream(new ByteArrayInputStream(emptyTag.toByteArray())));
+    assertTrue(clearedByTag.isEmpty());
   }
 
   @ParameterizedTest
@@ -1895,6 +2018,19 @@ public class TestRoaring64Bitmap {
   }
 
   @Test
+  public void testHashCodeDoesNotDependOnTheEncoding() {
+    long base = 5_000_000_000L;
+    Roaring64Bitmap byValues = newDefaultCtor(); // an array container
+    for (long i = 0; i < 100; i++) {
+      byValues.addLong(base + i);
+    }
+    Roaring64Bitmap byRange = newDefaultCtor(); // a run container
+    byRange.addRange(base, base + 100);
+    assertEquals(byValues, byRange);
+    assertEquals(byValues.hashCode(), byRange.hashCode());
+  }
+
+  @Test
   public void testIssue428() {
     long input = 1353768194141061120L;
 
@@ -2157,6 +2293,42 @@ public class TestRoaring64Bitmap {
     }
     bitmap.getReverseLongIterator().advanceIfNeeded(-1); // should not crash
     bitmap.getReverseLongIteratorFrom(-1); // should not crash
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {1L << 16, 1L << 32, -1L})
+  public void testSkipPastTheLastContainer(long target) {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(0L, 1L, 2L);
+
+    PeekableLongIterator pii = bitmap.getLongIterator();
+    pii.advanceIfNeeded(target);
+
+    assertFalse(pii.hasNext());
+    assertThrows(IllegalStateException.class, pii::peekNext);
+  }
+
+  @Test
+  public void testSkipPastTheLastContainerAfterConsumingSome() {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(5L, 1L << 32, (1L << 32) + 7L);
+
+    PeekableLongIterator pii = bitmap.getLongIterator();
+    pii.advanceIfNeeded(1L << 32);
+    assertEquals(1L << 32, pii.next());
+    pii.advanceIfNeeded(2L << 32);
+
+    assertFalse(pii.hasNext());
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {(1L << 32) - 1, 0L})
+  public void testSkipReversePastTheLastContainer(long target) {
+    Roaring64Bitmap bitmap = Roaring64Bitmap.bitmapOf(1L << 32, (1L << 32) + 1);
+
+    PeekableLongIterator pii = bitmap.getReverseLongIterator();
+    pii.advanceIfNeeded(target);
+
+    assertFalse(pii.hasNext());
+    assertThrows(IllegalStateException.class, pii::peekNext);
   }
 
   @Test
@@ -2540,6 +2712,133 @@ public class TestRoaring64Bitmap {
             new ValidationRangeConsumer.Value[] {PRESENT, PRESENT, ABSENT, ABSENT, ABSENT});
     bitmap.forAllInRange(9998, 5, consumer4);
     assertEquals(5, consumer4.getNumberOfValuesConsumed());
+  }
+
+  @Test
+  public void testRangeAcrossLongMaxValue() {
+    List<Long> fromAdapter = new ArrayList<>();
+    new LongConsumerRelativeRangeAdapter(Long.MAX_VALUE - 1, fromAdapter::add)
+        .acceptAllPresent(0, 3);
+    assertEquals(
+        Arrays.asList(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MIN_VALUE), fromAdapter);
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MAX_VALUE);
+    ValidationRangeConsumer beforeMax =
+        ValidationRangeConsumer.validateContinuous(1, ValidationRangeConsumer.Value.ABSENT);
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 1, beforeMax);
+    assertEquals(1, beforeMax.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MIN_VALUE);
+    ValidationRangeConsumer across =
+        ValidationRangeConsumer.validate(
+            new ValidationRangeConsumer.Value[] {ABSENT, ABSENT, PRESENT});
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 3, across);
+    assertEquals(3, across.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    for (int i = 0; i < 20; i++) {
+      bitmap.addLong(Long.MAX_VALUE - 10 + i);
+    }
+    bitmap.runOptimize();
+    List<Long> found = new ArrayList<>();
+    bitmap.forEachInRange(Long.MAX_VALUE - 10, 20, found::add);
+    assertEquals(20, found.size());
+    for (int i = 0; i < 20; i++) {
+      assertEquals(Long.MAX_VALUE - 10 + i, found.get(i).longValue());
+    }
+  }
+
+  @Test
+  public void testRangesNearUnsignedBoundariesMatchContains() {
+    Random random = new Random(948);
+    // the first and the last container, and the ones around Long.MAX_VALUE and 2^32
+    long[] boundaries = {0L, 1L << 32, Long.MIN_VALUE, -(1L << 16)};
+    for (long boundary : boundaries) {
+      for (int density = 0; density < 4; density++) {
+        Roaring64Bitmap bitmap = new Roaring64Bitmap();
+        for (int container = -2; container <= 2; container++) {
+          if (random.nextInt(4) == 0) {
+            continue; // leave a gap
+          }
+          long base = boundary + ((long) container << 16);
+          if (density == 0) {
+            bitmap.addLong(base + random.nextInt(1 << 16));
+          } else if (density == 1) {
+            for (int i = 0; i < (1 << 16); i++) {
+              bitmap.addLong(base + i);
+            }
+          } else {
+            for (int i = 0; i < (1 << 16); i += 1 + random.nextInt(density == 2 ? 4 : 400)) {
+              bitmap.addLong(base + i);
+            }
+          }
+        }
+        bitmap.runOptimize();
+        for (int range = 0; range < 60; range++) {
+          long start = boundary + random.nextInt(1 << 18) - (1 << 17);
+          if (random.nextInt(4) == 0) {
+            start &= -(1L << 16);
+          }
+          int length = 1 + random.nextInt(random.nextBoolean() ? 100 : 1 << 18);
+          if (start < 0 && -start < length) {
+            length = (int) -start; // end at the largest unsigned value
+          }
+          assertRangeMatchesContains(bitmap, start, length);
+        }
+        assertRangeMatchesContains(bitmap, -1L, 1);
+        assertRangeMatchesContains(bitmap, -10L, 10);
+        assertRangeMatchesContains(bitmap, -(1L << 16), 1);
+        assertRangeMatchesContains(bitmap, -(1L << 16), 1 << 16);
+      }
+    }
+  }
+
+  private static void assertRangeMatchesContains(Roaring64Bitmap bitmap, long start, int length) {
+    BitSet present = new BitSet();
+    int[] next = {0};
+    bitmap.forAllInRange(
+        start,
+        length,
+        new RelativeRangeConsumer() {
+          private void consume(int from, int to, boolean value) {
+            assertEquals(next[0], from);
+            present.set(from, to, value);
+            next[0] = to;
+          }
+
+          @Override
+          public void acceptPresent(int relativePos) {
+            consume(relativePos, relativePos + 1, true);
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            consume(relativePos, relativePos + 1, false);
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            consume(relativeFrom, relativeTo, true);
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            consume(relativeFrom, relativeTo, false);
+          }
+        });
+    assertEquals(length, next[0]);
+
+    BitSet expected = new BitSet();
+    for (int i = 0; i < length; i++) {
+      expected.set(i, bitmap.contains(start + i));
+    }
+    assertEquals(expected, present);
+
+    BitSet visited = new BitSet();
+    bitmap.forEachInRange(start, length, value -> visited.set((int) (value - start)));
+    assertEquals(expected, visited);
   }
 
   @Test

@@ -3,12 +3,14 @@ package org.roaringbitmap.bsi.longlong;
 import org.roaringbitmap.bsi.BitmapSliceIndex;
 import org.roaringbitmap.bsi.Pair;
 import org.roaringbitmap.bsi.WritableUtils;
+import org.roaringbitmap.longlong.PeekableLongIterator;
 import org.roaringbitmap.longlong.Roaring64Bitmap;
 
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -250,20 +252,25 @@ public class Roaring64BitmapSliceIndex {
     this.runOptimized = buffer.get() == (byte) 1;
 
     // read ebm
-    Roaring64Bitmap ebm = new Roaring64Bitmap();
-    ebm.deserialize(buffer);
-    this.ebM = ebm;
-    // read back
-    buffer.position(buffer.position() + ebm.getSizeInBytes());
+    this.ebM = readBitmap(buffer);
     int bitDepth = buffer.getInt();
     Roaring64Bitmap[] ba = new Roaring64Bitmap[bitDepth];
     for (int i = 0; i < bitDepth; i++) {
-      Roaring64Bitmap rb = new Roaring64Bitmap();
-      rb.deserialize(buffer);
-      ba[i] = rb;
-      buffer.position(buffer.position() + rb.getSizeInBytes());
+      ba[i] = readBitmap(buffer);
     }
     this.bA = ba;
+  }
+
+  /**
+   * Reads one bitmap and leaves the buffer just past it. A little-endian duplicate reports the
+   * bytes actually read. serializedSizeInBytes() can be smaller after empty containers are dropped.
+   */
+  private static Roaring64Bitmap readBitmap(ByteBuffer buffer) throws IOException {
+    ByteBuffer littleEndian = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    Roaring64Bitmap rb = new Roaring64Bitmap();
+    rb.deserialize(littleEndian);
+    buffer.position(buffer.position() + littleEndian.position());
+    return rb;
   }
 
   public int serializedSizeInBytes() {
@@ -579,11 +586,13 @@ public class Roaring64BitmapSliceIndex {
     if (null == foundSet || foundSet.isEmpty()) {
       return new Roaring64Bitmap();
     }
-    if (k >= foundSet.getLongCardinality()) {
-      return foundSet;
+    // A column missing from the index is not a stored zero.
+    Roaring64Bitmap candidates = Roaring64Bitmap.and(foundSet, this.ebM);
+    if (candidates.isEmpty() || k >= candidates.getLongCardinality()) {
+      return candidates;
     }
     Roaring64Bitmap re = new Roaring64Bitmap();
-    Roaring64Bitmap candidates = foundSet.clone();
+    long target = k;
 
     for (int x = this.bitCount() - 1; x >= 0 && !candidates.isEmpty() && k > 0; x--) {
       long cardinality = Roaring64Bitmap.and(candidates, this.bA[x]).getLongCardinality();
@@ -594,6 +603,18 @@ public class Roaring64BitmapSliceIndex {
         re.or(Roaring64Bitmap.and(candidates, this.bA[x]));
         candidates.andNot(this.bA[x]);
         k -= cardinality;
+      }
+    }
+    // Remaining candidates share the next value, including zero. Take enough to reach k.
+    if (re.getLongCardinality() < target) {
+      long skip = candidates.getLongCardinality() + re.getLongCardinality() - target;
+      PeekableLongIterator it = candidates.getLongIterator();
+      while (it.hasNext() && skip > 0) {
+        it.next();
+        skip--;
+      }
+      while (it.hasNext()) {
+        re.addLong(it.next());
       }
     }
     return re;

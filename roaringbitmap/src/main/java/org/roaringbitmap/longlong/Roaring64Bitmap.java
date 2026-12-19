@@ -20,11 +20,12 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 
 /**
  * Roaring64Bitmap is a compressed 64 bit bitmap. It can contain all the numbers of long
@@ -293,58 +294,49 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       rrc.acceptAllAbsent(0, length);
       return; // nothing else to do
     }
-    final long end = start + length;
-    final long endHigh = LongUtils.rightShiftHighPart(end);
-    long filledUntil = start;
+    // Positions are unsigned and the exclusive end may wrap to 0, so compare offsets from start.
+    long filledUntil = 0;
 
-    LeafNode node = leafIterator.next();
-    long high = node.getKey();
-    while (high <= endHigh) {
-      // fill missing values until start of container
-      long containerStart = LongUtils.toLong(high, (char) 0);
-      if (filledUntil < containerStart) {
-        rrc.acceptAllAbsent((int) (filledUntil - start), (int) (containerStart - start));
-        filledUntil = containerStart;
+    while (leafIterator.hasNext()) {
+      LeafNode node = leafIterator.next();
+      long containerStart = LongUtils.toLong(node.getKey(), (char) 0);
+      // negative, and above -2^16, when the range starts within the container
+      long containerOffset = containerStart - start;
+      boolean startInContainer = Long.compareUnsigned(containerStart, start) < 0;
+      if (!startInContainer) {
+        if (Long.compareUnsigned(containerOffset, length) >= 0) {
+          break; // this container is beyond the end
+        }
+        // fill missing values until start of container
+        if (filledUntil < containerOffset) {
+          rrc.acceptAllAbsent((int) filledUntil, (int) containerOffset);
+        }
       }
+      long containerEndOffset = containerOffset + BitmapContainer.MAX_CAPACITY;
+      boolean endInContainer = length < containerEndOffset;
+
       // Inspect Container
-      long containerIdx = node.getContainerIdx();
-      Container container = highLowContainer.getContainer(containerIdx);
-      long containerEnd = LongUtils.toLong(high, Character.MAX_VALUE) + 1;
-      int containerRangeStartOffset = (int) (filledUntil - start);
-
-      boolean startInContainer = containerStart < start;
-      boolean endInContainer = end < containerEnd;
-
+      Container container = highLowContainer.getContainer(node.getContainerIdx());
       if (startInContainer && endInContainer) {
         // Only part of the container is in range
-        char containerRangeStart = LongUtils.lowPart(start);
-        char containerRangeEnd = LongUtils.lowPart(end);
-        container.forAllInRange(LongUtils.lowPart(start), LongUtils.lowPart(end), rrc);
-        filledUntil += containerRangeEnd - containerRangeStart;
+        container.forAllInRange(LongUtils.lowPart(start), LongUtils.lowPart(start + length), rrc);
       } else if (startInContainer) { //  && !endInContainer
         // range begins within the container
-        char containerRangeStart = LongUtils.lowPart(start);
-        container.forAllFrom(containerRangeStart, rrc);
-        filledUntil += BitmapContainer.MAX_CAPACITY - containerRangeStart;
+        container.forAllFrom(LongUtils.lowPart(start), rrc);
       } else if (endInContainer) { // && !startInContainer
         // range end within the container
-        char containerRangeEnd = LongUtils.lowPart(end);
-        container.forAllUntil(containerRangeStartOffset, containerRangeEnd, rrc);
-        filledUntil += containerRangeEnd;
+        container.forAllUntil((int) containerOffset, LongUtils.lowPart(start + length), rrc);
       } else {
-        container.forAll(containerRangeStartOffset, rrc);
-        filledUntil += BitmapContainer.MAX_CAPACITY;
+        container.forAll((int) containerOffset, rrc);
       }
-      if (leafIterator.hasNext()) {
-        node = leafIterator.next();
-        high = node.getKey();
-      } else {
-        break;
+      if (endInContainer) {
+        return;
       }
+      filledUntil = containerEndOffset;
     }
     // next container (if any) is beyond the end, but there may be missing values in between
-    if (filledUntil < end) {
-      rrc.acceptAllAbsent((int) (filledUntil - start), length);
+    if (filledUntil < length) {
+      rrc.acceptAllAbsent((int) filledUntil, length);
     }
   }
 
@@ -1016,39 +1008,79 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    */
   public void deserializePortable(DataInput in) throws IOException {
     long bucketCount = Long.reverseBytes(in.readLong());
-    if (bucketCount < 0 || bucketCount > LongUtils.MAX_UNSIGNED_INT) {
-      throw new IOException("Invalid portable serialization bucket count");
-    }
+    LongUtils.checkPortableBucketCount(bucketCount);
 
     HighLowContainer deserialized = new HighLowContainer();
     long previousHigh32 = -1;
     for (long bucket = 0; bucket < bucketCount; bucket++) {
       long high32 = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-      if (high32 <= previousHigh32) {
-        throw new IOException("Bucket keys must be strictly increasing");
-      }
+      LongUtils.checkPortableBucketKey(high32, previousHigh32);
       previousHigh32 = high32;
 
       RoaringBitmap lowBitmap = new RoaringBitmap();
       lowBitmap.deserialize(in);
-      ContainerPointer pointer = lowBitmap.getContainerPointer();
-      int previousKey = -1;
-      while (pointer.getContainer() != null) {
-        int key = pointer.key();
-        if (key <= previousKey) {
-          throw new IOException("Container keys must be strictly increasing");
-        }
-        previousKey = key;
-
-        Container container = pointer.getContainer();
-        if (!container.isEmpty()) {
-          long value = (high32 << 32) | ((long) key << 16);
-          deserialized.put(LongUtils.highPart(value), container);
-        }
-        pointer.advance();
-      }
+      putPortableBucket(deserialized, high32, lowBitmap);
     }
     highLowContainer = deserialized;
+  }
+
+  /**
+   * Deserializes this bitmap from the portable 64-bit format, reading from the buffer's position.
+   *
+   * <p>Bucket count and key order are checked; container contents are not. On success, the
+   * buffer's position is moved past the bitmap. If reading fails, the bitmap and the buffer's
+   * position are unchanged. The buffer's byte order does not matter, and is left unchanged.
+   *
+   * <p>When the bytes come from an untrusted source, call {@link #validate()} after
+   * deserialization.
+   *
+   * @param buffer the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is truncated or a checked header or key is invalid
+   */
+  public void deserializePortable(ByteBuffer buffer) throws IOException {
+    ByteBuffer in = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    HighLowContainer deserialized = new HighLowContainer();
+    try {
+      long bucketCount = in.getLong();
+      LongUtils.checkPortableBucketCount(bucketCount);
+
+      long previousHigh32 = -1;
+      for (long bucket = 0; bucket < bucketCount; bucket++) {
+        long high32 = Integer.toUnsignedLong(in.getInt());
+        LongUtils.checkPortableBucketKey(high32, previousHigh32);
+        previousHigh32 = high32;
+
+        int size = LongUtils.portableBucketSize(in);
+        RoaringBitmap lowBitmap = new RoaringBitmap();
+        lowBitmap.deserialize(in);
+        in.position(in.position() + size);
+        putPortableBucket(deserialized, high32, lowBitmap);
+      }
+    } catch (BufferUnderflowException e) {
+      throw LongUtils.truncatedPortableInput(e);
+    }
+    highLowContainer = deserialized;
+    buffer.position(buffer.position() + in.position());
+  }
+
+  private static void putPortableBucket(
+      HighLowContainer deserialized, long high32, RoaringBitmap lowBitmap) throws IOException {
+    ContainerPointer pointer = lowBitmap.getContainerPointer();
+    int previousKey = -1;
+    while (pointer.getContainer() != null) {
+      int key = pointer.key();
+      if (key <= previousKey) {
+        throw new IOException("Container keys must be strictly increasing");
+      }
+      previousKey = key;
+
+      Container container = pointer.getContainer();
+      if (!container.isEmpty()) {
+        long value = (high32 << 32) | ((long) key << 16);
+        deserialized.put(LongUtils.highPart(value), container);
+      }
+      pointer.advance();
+    }
   }
 
   /** Returns the portable serialized size in bytes. */
@@ -1120,15 +1152,15 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * Unlike RoaringBitmap, there is no specification for now: it may change from one java version to
    * another, and from one RoaringBitmap version to another.
    *
-   * The current bitmap is overwritten.
+   * The current bitmap is overwritten. If reading fails, this bitmap is left unchanged.
    *
    * @param in the DataInput stream
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(DataInput in) throws IOException {
-    this.clear();
-    highLowContainer.deserialize(in);
-    removeEmpty();
+    HighLowContainer deserialized = new HighLowContainer();
+    deserialized.deserialize(in);
+    replaceAfterCleanup(deserialized);
   }
 
   /**
@@ -1137,15 +1169,26 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * Unlike RoaringBitmap, there is no specification for now: it may change from one java version to
    * another, and from one RoaringBitmap version to another.
    *
-   * The current bitmap is overwritten.
+   * The current bitmap is overwritten. If reading fails, this bitmap is left unchanged.
+   *
+   * If the buffer is little-endian, its position is moved past the bitmap. If it is big-endian,
+   * its position is left unchanged. To read what follows, deserialize a little-endian duplicate
+   * and add that duplicate's position. {@link #serializedSizeInBytes()} can be smaller than the
+   * bytes read when empty containers are dropped.
    *
    * @param in the ByteBuffer stream
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserialize(ByteBuffer in) throws IOException {
-    this.clear();
-    highLowContainer.deserialize(in);
-    removeEmpty();
+    HighLowContainer deserialized = new HighLowContainer();
+    deserialized.deserialize(in);
+    replaceAfterCleanup(deserialized);
+  }
+
+  // removeEmpty runs before the swap, so a bad container index leaves the caller unchanged.
+  private void replaceAfterCleanup(HighLowContainer deserialized) {
+    removeEmpty(deserialized);
+    highLowContainer = deserialized;
   }
 
   /**
@@ -1153,13 +1196,13 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
    * However, it is possible that the serialized form may have come from another codebase (previous implementation or
    * different language), so it is prudent to enforce.
    */
-  private void removeEmpty() {
-    if (!highLowContainer.isEmpty()) {
-      KeyIterator keyIterator = highLowContainer.highKeyIterator();
+  private void removeEmpty(HighLowContainer highLow) {
+    if (!highLow.isEmpty()) {
+      KeyIterator keyIterator = highLow.highKeyIterator();
       while (keyIterator.hasNext()) {
         keyIterator.next();
         long containerIdx = keyIterator.currentContainerIdx();
-        Container container = highLowContainer.getContainer(containerIdx);
+        Container container = highLow.getContainer(containerIdx);
         if (container.isEmpty()) {
           keyIterator.remove();
         }
@@ -1369,7 +1412,7 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
       return false;
     }
     Roaring64Bitmap other = (Roaring64Bitmap) obj;
-    return Objects.equals(highLowContainer, other.highLowContainer);
+    return highLowContainer.equals(other.highLowContainer);
   }
 
   /**
@@ -1488,6 +1531,10 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
               return;
             }
           }
+        } else {
+          // No remaining container can reach the target.
+          charIterator = null;
+          return;
         }
       }
 
