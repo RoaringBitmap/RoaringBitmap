@@ -3580,6 +3580,24 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void andCardinalityMergesEachSignFromItsBoundary() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    long minHigh = ((long) Integer.MIN_VALUE) << 32;
+    signed.addLong(minHigh | 1L);
+    signed.addLong(-1L);
+    signed.addLong(1L);
+    signed.addLong((1L << 32) | 2L);
+    unsigned.addLong(minHigh | 1L);
+    unsigned.addLong(-4L);
+    unsigned.addLong(1L);
+    unsigned.addLong((1L << 33) | 5L);
+
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
   public void andCardinalitySplitsOffATrailingNegativeHigh() {
     Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
     Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);

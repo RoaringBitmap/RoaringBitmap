@@ -1585,7 +1585,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   }
 
   // Nonnegative keys sort the same way under both comparators, and so do negative
-  // keys. A map that also holds the other sign is split there instead of probing.
+  // keys. Each pass starts on that sign, so the other sign is not walked.
   private static long andCardinalitySplitSigns(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
     return andCardinalitySameSign(x1, x2, true) + andCardinalitySameSign(x1, x2, false);
@@ -1593,44 +1593,24 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   private static long andCardinalitySameSign(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2, boolean nonnegative) {
-    Iterator<Entry<Integer, BitmapDataProvider>> it1 = x1.highToBitmap.entrySet().iterator();
-    Iterator<Entry<Integer, BitmapDataProvider>> it2 = x2.highToBitmap.entrySet().iterator();
-    Entry<Integer, BitmapDataProvider> e1 = nextWithSign(it1, x1.signedLongs, nonnegative);
-    Entry<Integer, BitmapDataProvider> e2 = nextWithSign(it2, x2.signedLongs, nonnegative);
+    Iterator<Entry<Integer, BitmapDataProvider>> it1 = highsOfSign(x1, nonnegative);
+    Iterator<Entry<Integer, BitmapDataProvider>> it2 = highsOfSign(x2, nonnegative);
+    Entry<Integer, BitmapDataProvider> e1 = it1.hasNext() ? it1.next() : null;
+    Entry<Integer, BitmapDataProvider> e2 = it2.hasNext() ? it2.next() : null;
     long cardinality = 0;
     while (e1 != null && e2 != null) {
       int cmp = Integer.compare(e1.getKey(), e2.getKey());
       if (cmp == 0) {
         cardinality += andCardinalityAt(e1.getValue(), e2.getValue());
-        e1 = nextWithSign(it1, x1.signedLongs, nonnegative);
-        e2 = nextWithSign(it2, x2.signedLongs, nonnegative);
+        e1 = it1.hasNext() ? it1.next() : null;
+        e2 = it2.hasNext() ? it2.next() : null;
       } else if (cmp < 0) {
-        e1 = nextWithSign(it1, x1.signedLongs, nonnegative);
+        e1 = it1.hasNext() ? it1.next() : null;
       } else {
-        e2 = nextWithSign(it2, x2.signedLongs, nonnegative);
+        e2 = it2.hasNext() ? it2.next() : null;
       }
     }
     return cardinality;
-  }
-
-  // Signed order is negatives then nonnegatives. Unsigned order is the reverse.
-  // Within one sign the two orders agree, so a key of the other sign ends that run.
-  private static Entry<Integer, BitmapDataProvider> nextWithSign(
-      Iterator<Entry<Integer, BitmapDataProvider>> it, boolean signed, boolean nonnegative) {
-    while (it.hasNext()) {
-      Entry<Integer, BitmapDataProvider> entry = it.next();
-      boolean keyNonNegative = entry.getKey() >= 0;
-      if (keyNonNegative == nonnegative) {
-        return entry;
-      }
-      if (signed && !nonnegative) {
-        return null;
-      }
-      if (!signed && nonnegative) {
-        return null;
-      }
-    }
-    return null;
   }
 
   private static long andCardinalityProbe(
