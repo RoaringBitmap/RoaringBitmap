@@ -38,12 +38,14 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 
 public class TestRoaring64NavigableMap {
 
@@ -188,6 +190,23 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void testRankUnsignedWithoutCache() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(false, false);
+    map.addLong(1L);
+    map.addLong(Long.MIN_VALUE);
+
+    // -1 is above both buckets. 1<<32 sits between them.
+    assertEquals(2L, map.rankLong(-1L));
+    assertEquals(1L, map.rankLong(1L << 32));
+
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true, false);
+    signed.addLong(-1L);
+    signed.addLong(1L);
+    assertEquals(1L, signed.rankLong(0L));
+    assertEquals(2L, signed.rankLong(Long.MAX_VALUE));
+  }
+
+  @Test
   public void testAddNotAddLong() {
     Roaring64NavigableMap map = newSignedBuffered();
 
@@ -267,6 +286,42 @@ public class TestRoaring64NavigableMap {
     assertEquals(left.hashCode(), right.hashCode());
     assertEquals(left, right);
     assertEquals(right, left);
+  }
+
+  @Test
+  public void testHashCodeDoesNotDependOnTheEncoding() {
+    long base = 5_000_000_000L;
+    Roaring64NavigableMap byValues = newDefaultCtor(); // an array container
+    for (long i = 0; i < 100; i++) {
+      byValues.addLong(base + i);
+    }
+    Roaring64NavigableMap byRange = newDefaultCtor(); // a run container
+    byRange.addRange(base, base + 100);
+    assertEquals(byValues, byRange);
+    assertEquals(byValues.hashCode(), byRange.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDoesNotDependOnTheOrderOfTheKeys() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (long value : new long[] {-1L, 0L, 1L << 40, Long.MIN_VALUE}) {
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    assertEquals(signed, unsigned);
+    assertEquals(signed.hashCode(), unsigned.hashCode());
+  }
+
+  @Test
+  public void testHashCodeDependsOnTheHighBits() {
+    Set<Integer> hashes = new HashSet<>();
+    for (long high = 0; high < 100; high++) {
+      for (long low = 0; low < 100; low++) {
+        hashes.add(Roaring64NavigableMap.bitmapOf((high << 32) | low).hashCode());
+      }
+    }
+    assertTrue(hashes.size() > 9_995);
   }
 
   @Test
@@ -1172,6 +1227,182 @@ public class TestRoaring64NavigableMap {
 
     assertEquals(1, left.getLongCardinality());
     assertEquals(123, left.select(0));
+  }
+
+  // Unsigned order visits a positive high before a negative one. The signed cache must drop both.
+  @Test
+  public void orAcrossSignedAndUnsignedOrderKeepsCardinality() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+    left.addLong(-1L);
+    left.addLong(123L);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap(false);
+    right.addLong(1L << 32);
+    right.addLong(-2L);
+
+    left.or(right);
+
+    assertEquals(4L, left.getLongCardinality());
+    assertEquals(-2L, left.select(0));
+    assertEquals(-1L, left.select(1));
+    assertEquals(123L, left.select(2));
+    assertEquals(1L << 32, left.select(3));
+  }
+
+  @Test
+  public void xorAcrossSignedAndUnsignedOrderKeepsCardinality() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+    left.addLong(-1L);
+    left.addLong(123L);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap(false);
+    right.addLong(1L << 32);
+    right.addLong(-1L);
+
+    left.xor(right);
+
+    assertEquals(2L, left.getLongCardinality());
+    assertEquals(123L, left.select(0));
+    assertEquals(1L << 32, left.select(1));
+  }
+
+  // Emptied buckets are dropped while the cache is partially rebuilt. The keys cached after them
+  // must not be found by the next query.
+  @Test
+  public void rankAfterXorEmptiesBuckets() {
+    for (long first = 0; first < 12; first++) {
+      for (long second = 0; second < 12; second++) {
+        Roaring64NavigableMap left = new Roaring64NavigableMap(true);
+        Roaring64NavigableMap right = new Roaring64NavigableMap(true);
+        for (long high = 0; high < 12; high++) {
+          left.addLong(high << 32);
+          if (high < 6) {
+            right.addLong(high << 32);
+          }
+        }
+        assertEquals(12L, left.getLongCardinality());
+
+        left.xor(right);
+
+        // only the buckets from 6 to 11 remain
+        assertEquals(Math.max(0, first - 5), left.rankLong(first << 32));
+        assertEquals(Math.max(0, second - 5), left.rankLong(second << 32));
+      }
+    }
+  }
+
+  @Test
+  public void rankAfterInPlaceOperationsMatchesReference() {
+    Random random = new Random(941);
+    for (int iteration = 0; iteration < 2000; iteration++) {
+      boolean signed = random.nextBoolean();
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      TreeSet<Long> expected = signed ? new TreeSet<>() : new TreeSet<>(Long::compareUnsigned);
+      for (int i = 0; i < 16; i++) {
+        long value = randomValueInFewBuckets(random);
+        map.addLong(value);
+        expected.add(value);
+      }
+      for (int step = 0; step < 6; step++) {
+        // the other map may order its buckets differently
+        Roaring64NavigableMap other = new Roaring64NavigableMap(random.nextBoolean());
+        Set<Long> otherValues = new HashSet<>();
+        for (int i = random.nextInt(16); i > 0; i--) {
+          long value = randomValueInFewBuckets(random);
+          other.addLong(value);
+          otherValues.add(value);
+        }
+        switch (random.nextInt(4)) {
+          case 0:
+            map.or(other);
+            expected.addAll(otherValues);
+            break;
+          case 1:
+            map.xor(other);
+            for (Long value : otherValues) {
+              if (!expected.remove(value)) {
+                expected.add(value);
+              }
+            }
+            break;
+          case 2:
+            map.andNot(other);
+            expected.removeAll(otherValues);
+            break;
+          default:
+            // keep most values, so that the map does not become empty
+            for (Long value : expected) {
+              if (random.nextInt(4) != 0) {
+                other.addLong(value);
+                otherValues.add(value);
+              }
+            }
+            map.and(other);
+            expected.retainAll(otherValues);
+        }
+        // each query may rebuild only a part of the cache
+        for (int query = 0; query < 3; query++) {
+          long value = randomValueInFewBuckets(random);
+          assertEquals(expected.headSet(value, true).size(), map.rankLong(value));
+        }
+        if (random.nextBoolean()) {
+          assertEquals(expected.size(), map.getLongCardinality());
+        }
+      }
+    }
+  }
+
+  private static long randomValueInFewBuckets(Random random) {
+    return ((long) (random.nextInt(12) - 6) << 32) | random.nextInt(2);
+  }
+
+  // Updates run from the highest bucket downward, so each one invalidates an earlier prefix.
+  @Test
+  public void rankAfterDescendingXorUsesTheRemainingPrefix() {
+    for (boolean signed : new boolean[] {true, false}) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      int buckets = 64;
+      for (int high = 0; high < buckets; high++) {
+        map.addLong(((long) high) << 32);
+      }
+      assertEquals(buckets, map.getLongCardinality());
+
+      for (int high = buckets - 1; high >= 1; high--) {
+        Roaring64NavigableMap one = new Roaring64NavigableMap(signed);
+        one.addLong(((long) high) << 32);
+        map.xor(one);
+        // The removed bucket is the highest remaining key, so this rank stays inside the prefix.
+        assertEquals(high, map.rankLong(((long) (high - 1)) << 32));
+      }
+      assertEquals(1L, map.getLongCardinality());
+      assertEquals(0L, map.select(0));
+    }
+  }
+
+  @Test
+  public void andNotAfterCachedCardinalityKeepsTheSurvivingValue() {
+    for (boolean signed : new boolean[] {true, false}) {
+      Roaring64NavigableMap map = new Roaring64NavigableMap(signed);
+      Roaring64NavigableMap drop = new Roaring64NavigableMap(signed);
+      int buckets = 64;
+      for (int high = 0; high < buckets; high++) {
+        long value = ((long) high) << 32;
+        map.addLong(value);
+        if (high != 7) {
+          drop.addLong(value);
+        }
+      }
+      assertEquals(buckets, map.getLongCardinality());
+
+      map.andNot(drop);
+
+      assertEquals(1L, map.getLongCardinality());
+      assertEquals(7L << 32, map.select(0));
+      assertEquals(0L, map.rankLong(6L << 32));
+      assertEquals(1L, map.rankLong(7L << 32));
+    }
   }
 
   @Test
@@ -2334,18 +2565,18 @@ public class TestRoaring64NavigableMap {
   // https://github.com/RoaringBitmap/RoaringBitmap/issues/828
   @Test
   public void testOr_negativeInt_sortedHighs_signedLongsTrue() {
-      Roaring64NavigableMap a = newDefaultCtor();
-      a.add(-1L);  // upper 32 bits = 0xFFFFFFFF (-1 as signed int)
+    Roaring64NavigableMap a = newDefaultCtor();
+    a.add(-1L); // upper 32 bits = 0xFFFFFFFF (-1 as signed int)
 
-      Roaring64NavigableMap b = newDefaultCtor();
-      b.add(0L);   // upper 32 bits = 0x00000000
-      b.add(1L);
+    Roaring64NavigableMap b = newDefaultCtor();
+    b.add(0L); // upper 32 bits = 0x00000000
+    b.add(1L);
 
-      Roaring64NavigableMap dst = newDefaultCtor();
-      dst.or(a);
-      dst.or(b);
+    Roaring64NavigableMap dst = newDefaultCtor();
+    dst.or(a);
+    dst.or(b);
 
-      Assertions.assertEquals(dst.getLongCardinality(), 3);
+    Assertions.assertEquals(dst.getLongCardinality(), 3);
   }
 
   private static byte[] serializeToBytes(Roaring64NavigableMap bitmap, int serializationMode)
@@ -2456,101 +2687,6 @@ public class TestRoaring64NavigableMap {
     new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
   };
 
-  @Test
-  public void testDeserializePortableRejectsDuplicateBucketKeys() throws IOException {
-    // a duplicate key used to replace the first bucket, silently losing {1}
-    byte[] bytes =
-        portableBuckets(
-            new int[] {7, 7},
-            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
-    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-      assertThrows(IOException.class, () -> readPortable(bytes, supplier));
-    }
-  }
-
-  @Test
-  public void testDeserializePortableRejectsDecreasingBucketKeys() throws IOException {
-    RoaringBitmap one = RoaringBitmap.bitmapOf(1);
-    // keys compare as unsigned 32-bit integers: 0xFFFFFFFF is the largest key
-    int[][] rejected = {{1, 0}, {-1, 0}, {-1, 0x7FFFFFFF}, {0x80000000, 0x7FFFFFFF}};
-    for (int[] keys : rejected) {
-      byte[] bytes = portableBuckets(keys, new RoaringBitmap[] {one, one});
-      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-        assertThrows(IOException.class, () -> readPortable(bytes, supplier));
-      }
-    }
-    byte[] increasing =
-        portableBuckets(
-            new int[] {0, 0x7FFFFFFF, 0x80000000, -1}, new RoaringBitmap[] {one, one, one, one});
-    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-      Roaring64NavigableMap map = readPortable(increasing, supplier);
-      assertArrayEquals(
-          new long[] {
-            1L, (0x7FFFFFFFL << 32) | 1, (0x80000000L << 32) | 1, (0xFFFFFFFFL << 32) | 1
-          },
-          map.toArray());
-    }
-  }
-
-  @Test
-  public void testDeserializePortableRejectsInvalidBucketCount() throws IOException {
-    for (long count : new long[] {-1L, Long.MIN_VALUE, 0x100000000L}) {
-      byte[] bytes = portableBuckets(count, new int[0], new RoaringBitmap[0]);
-      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-        assertThrows(IOException.class, () -> readPortable(bytes, supplier));
-      }
-    }
-  }
-
-  @Test
-  public void testDeserializePortableDropsEmptyBuckets() throws IOException {
-    byte[] bytes =
-        portableBuckets(
-            new int[] {0, 1, 2},
-            new RoaringBitmap[] {
-              new RoaringBitmap(), RoaringBitmap.bitmapOf(5), new RoaringBitmap()
-            });
-    byte[] expected =
-        portableBuckets(new int[] {1}, new RoaringBitmap[] {RoaringBitmap.bitmapOf(5)});
-    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-      Roaring64NavigableMap map = readPortable(bytes, supplier);
-      // serialize first: computing the cardinality used to prune empty buckets as a side effect
-      ByteArrayOutputStream out = new ByteArrayOutputStream();
-      map.serializePortable(new DataOutputStream(out));
-      // the empty buckets are not written back
-      assertArrayEquals(expected, out.toByteArray());
-      assertEquals(1, map.getLongCardinality());
-      assertTrue(map.contains((1L << 32) | 5));
-    }
-  }
-
-  @Test
-  public void testFailedDeserializePortableLeavesTheBitmapUnchanged() throws IOException {
-    byte[] valid =
-        portableBuckets(
-            new int[] {0, 3},
-            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
-    byte[][] malformed = {
-      Arrays.copyOf(valid, valid.length - 1),
-      portableBuckets(
-          new int[] {3, 3},
-          new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)})
-    };
-    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
-      for (byte[] bytes : malformed) {
-        Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
-        map.addLong(42L);
-        map.addLong(Long.MIN_VALUE);
-        assertThrows(
-            IOException.class,
-            () -> map.deserializePortable(new DataInputStream(new ByteArrayInputStream(bytes))));
-        assertArrayEquals(new long[] {42L, Long.MIN_VALUE}, map.toArray());
-        assertEquals(2, map.getLongCardinality());
-        assertEquals(Long.MIN_VALUE, map.select(1));
-      }
-    }
-  }
-
   // legacy format: the signed flag, the bucket count, then each key followed by its 32-bit bitmap
   private static byte[] legacyBuckets(int count, int[] keys, RoaringBitmap[] buckets)
       throws IOException {
@@ -2646,4 +2782,100 @@ public class TestRoaring64NavigableMap {
       }
     }
   }
+
+  @Test
+  public void testDeserializePortableRejectsDuplicateBucketKeys() throws IOException {
+    // a duplicate key used to replace the first bucket, silently losing {1}
+    byte[] bytes =
+        portableBuckets(
+            new int[] {7, 7},
+            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      assertThrows(IOException.class, () -> readPortable(bytes, supplier));
+    }
+  }
+
+  @Test
+  public void testDeserializePortableRejectsDecreasingBucketKeys() throws IOException {
+    RoaringBitmap one = RoaringBitmap.bitmapOf(1);
+    // keys compare as unsigned 32-bit integers: 0xFFFFFFFF is the largest key
+    int[][] rejected = {{1, 0}, {-1, 0}, {-1, 0x7FFFFFFF}, {0x80000000, 0x7FFFFFFF}};
+    for (int[] keys : rejected) {
+      byte[] bytes = portableBuckets(keys, new RoaringBitmap[] {one, one});
+      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+        assertThrows(IOException.class, () -> readPortable(bytes, supplier));
+      }
+    }
+    byte[] increasing =
+        portableBuckets(
+            new int[] {0, 0x7FFFFFFF, 0x80000000, -1}, new RoaringBitmap[] {one, one, one, one});
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      Roaring64NavigableMap map = readPortable(increasing, supplier);
+      assertArrayEquals(
+          new long[] {
+            1L, (0x7FFFFFFFL << 32) | 1, (0x80000000L << 32) | 1, (0xFFFFFFFFL << 32) | 1
+          },
+          map.toArray());
+    }
+  }
+
+  @Test
+  public void testDeserializePortableRejectsInvalidBucketCount() throws IOException {
+    for (long count : new long[] {-1L, Long.MIN_VALUE, 0x100000000L}) {
+      byte[] bytes = portableBuckets(count, new int[0], new RoaringBitmap[0]);
+      for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+        assertThrows(IOException.class, () -> readPortable(bytes, supplier));
+      }
+    }
+  }
+
+  @Test
+  public void testDeserializePortableDropsEmptyBuckets() throws IOException {
+    byte[] bytes =
+        portableBuckets(
+            new int[] {0, 1, 2},
+            new RoaringBitmap[] {
+              new RoaringBitmap(), RoaringBitmap.bitmapOf(5), new RoaringBitmap()
+            });
+    byte[] expected =
+        portableBuckets(new int[] {1}, new RoaringBitmap[] {RoaringBitmap.bitmapOf(5)});
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      Roaring64NavigableMap map = readPortable(bytes, supplier);
+      // serialize first: computing the cardinality used to prune empty buckets as a side effect
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      map.serializePortable(new DataOutputStream(out));
+      // the empty buckets are not written back
+      assertArrayEquals(expected, out.toByteArray());
+      assertEquals(1, map.getLongCardinality());
+      assertTrue(map.contains((1L << 32) | 5));
+    }
+  }
+
+  @Test
+  public void testFailedDeserializePortableLeavesTheBitmapUnchanged() throws IOException {
+    byte[] valid =
+        portableBuckets(
+            new int[] {0, 3},
+            new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)});
+    byte[][] malformed = {
+      Arrays.copyOf(valid, valid.length - 1),
+      portableBuckets(
+          new int[] {3, 3},
+          new RoaringBitmap[] {RoaringBitmap.bitmapOf(1), RoaringBitmap.bitmapOf(2)})
+    };
+    for (BitmapDataProviderSupplier supplier : PORTABLE_SUPPLIERS) {
+      for (byte[] bytes : malformed) {
+        Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+        map.addLong(42L);
+        map.addLong(Long.MIN_VALUE);
+        assertThrows(
+            IOException.class,
+            () -> map.deserializePortable(new DataInputStream(new ByteArrayInputStream(bytes))));
+        assertArrayEquals(new long[] {42L, Long.MIN_VALUE}, map.toArray());
+        assertEquals(2, map.getLongCardinality());
+        assertEquals(Long.MIN_VALUE, map.select(1));
+      }
+    }
+  }
+
 }

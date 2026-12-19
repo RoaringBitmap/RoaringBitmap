@@ -732,6 +732,13 @@ public final class BufferUtil {
     return branchyUnsignedBinarySearch(array, position, begin, end, k);
   }
 
+  // The buffer position is not necessarily the first value.
+  private static void copyFromIndexZero(CharBuffer set, int length, char[] buffer) {
+    CharBuffer fromStart = set.duplicate();
+    fromStart.position(0);
+    fromStart.get(buffer, 0, length);
+  }
+
   protected static int unsignedDifference(
       final CharBuffer set1,
       final int length1,
@@ -741,7 +748,7 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
@@ -791,6 +798,11 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(long[] bitmap, CharBuffer array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set.
+      Arrays.fill(bitmap, 0L);
+      return 0;
+    }
     int lastWordIndex = 0;
     int wordIndex = 0;
     long word = 0L;
@@ -824,6 +836,12 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(LongBuffer bitmap, CharBuffer array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set. array() can be longer than the view,
+      // including a zero-limit buffer whose offset is still zero.
+      clearVisibleWords(bitmap);
+      return 0;
+    }
     if (isBackedBySimpleArray(bitmap)) {
       return intersectArrayIntoBitmap(bitmap.array(), array, length);
     }
@@ -860,6 +878,16 @@ public final class BufferUtil {
     return cardinality;
   }
 
+  private static void clearVisibleWords(LongBuffer bitmap) {
+    if (bitmap.hasArray() && bitmap.arrayOffset() == 0) {
+      Arrays.fill(bitmap.array(), 0, bitmap.limit(), 0L);
+      return;
+    }
+    for (int i = 0; i < bitmap.limit(); i++) {
+      bitmap.put(i, 0L);
+    }
+  }
+
   protected static int unsignedExclusiveUnion2by2(
       final CharBuffer set1,
       final int length1,
@@ -869,11 +897,11 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
-      set2.get(buffer, 0, length2);
+      copyFromIndexZero(set2, length2, buffer);
       return length2;
     }
     char s1 = set1.get(k1);

@@ -24,8 +24,12 @@ public class IntConsumerRelativeRangeAdapter implements RelativeRangeConsumer {
 
   @Override
   public void acceptAllPresent(int relativeFrom, int relativeTo) {
-    for (int pos = start + relativeFrom; pos < start + relativeTo; pos++) {
+    // Walk by length so an exclusive end of 2^31 or 2^32 is not dropped.
+    int pos = start + relativeFrom;
+    int count = relativeTo - relativeFrom;
+    for (int i = 0; i < count; i++) {
       absolutePositionConsumer.accept(pos);
+      pos++;
     }
   }
 
