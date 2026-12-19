@@ -26,6 +26,10 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.LongStream;
+import java.util.stream.StreamSupport;
 
 /**
  * Roaring64Bitmap is a compressed 64 bit bitmap. It can contain all the numbers of long
@@ -213,6 +217,26 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
   private long throwSelectInvalidIndex(long j) {
     throw new IllegalArgumentException(
         "select " + j + " when the cardinality is " + this.getLongCardinality());
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The sign is the high bit of the first and last high keys. Those keys decide {@code SORTED}
+   * without reading the low 16 bits.
+   */
+  @Override
+  public LongStream stream() {
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (highLowContainer.highKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfLong spliterator =
+        Spliterators.spliterator(
+            new ImmutableLongBitmapDataProvider.RoaringOfLong(getLongIterator()),
+            getLongCardinality(),
+            characteristics);
+    return StreamSupport.longStream(spliterator, false);
   }
 
   /**

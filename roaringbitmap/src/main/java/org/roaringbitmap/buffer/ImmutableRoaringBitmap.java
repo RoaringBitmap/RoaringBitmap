@@ -24,6 +24,11 @@ import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.PrimitiveIterator;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * ImmutableRoaringBitmap provides a compressed immutable (cannot be modified) bitmap. It is meant
@@ -1847,6 +1852,35 @@ public class ImmutableRoaringBitmap
             + ".");
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The sign is the high bit of the first and last container keys. Those keys decide {@code
+   * SORTED} without reading a container.
+   */
+  @Override
+  public IntStream stream() {
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (highKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfInt spliterator =
+        Spliterators.spliterator(
+            new StreamOfInt(getIntIterator()), getLongCardinality(), characteristics);
+    return StreamSupport.intStream(spliterator, false);
+  }
+
+  // Keys at or above 0x8000 hold negative ints.
+  private boolean highKeysShareSign() {
+    int size = highLowContainer.size();
+    if (size == 0) {
+      return true;
+    }
+    char firstKey = highLowContainer.getKeyAtIndex(0);
+    char lastKey = highLowContainer.getKeyAtIndex(size - 1);
+    return (firstKey < 0x8000) == (lastKey < 0x8000);
+  }
+
   @Override
   public int first() {
     return highLowContainer.first();
@@ -2133,5 +2167,27 @@ public class ImmutableRoaringBitmap
   @Override
   public int getContainerCount() {
     return highLowContainer.size();
+  }
+
+  /**
+   * Adapts {@link IntIterator} to the stream spliterator. The shared adapter lives in another
+   * package.
+   */
+  private static final class StreamOfInt implements PrimitiveIterator.OfInt {
+    private final IntIterator iterator;
+
+    StreamOfInt(IntIterator iterator) {
+      this.iterator = iterator;
+    }
+
+    @Override
+    public int nextInt() {
+      return iterator.next();
+    }
+
+    @Override
+    public boolean hasNext() {
+      return iterator.hasNext();
+    }
   }
 }

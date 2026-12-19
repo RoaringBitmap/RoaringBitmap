@@ -45,6 +45,7 @@ import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Random;
 import java.util.Set;
+import java.util.Spliterator;
 import java.util.TreeSet;
 
 public class TestRoaring64NavigableMap {
@@ -2782,4 +2783,92 @@ public class TestRoaring64NavigableMap {
     }
   }
 
+  @Test
+  public void testStream_isSortedWhenOrderIsSigned() {
+    // [0, 2^31). sorted() must not buffer the whole map.
+    Roaring64NavigableMap signedWide = new Roaring64NavigableMap(true);
+    signedWide.addRange(0, 1L << 31);
+    assertEquals(
+        Spliterator.SORTED,
+        signedWide.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, signedWide.stream().sorted().findFirst().getAsLong());
+
+    // Signed iteration stays in natural order when the values have both signs.
+    Roaring64NavigableMap signedMixed = new Roaring64NavigableMap(true);
+    signedMixed.addLong(-1);
+    signedMixed.addLong(1);
+    assertEquals(
+        Spliterator.SORTED,
+        signedMixed.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {-1L, 1L}, signedMixed.toArray());
+    assertEquals(-1L, signedMixed.stream().sorted().findFirst().getAsLong());
+
+    Roaring64NavigableMap unsignedMixed = new Roaring64NavigableMap(false);
+    unsignedMixed.addLong(1);
+    unsignedMixed.addLong(-1);
+    assertEquals(0, unsignedMixed.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {1L, -1L}, unsignedMixed.toArray());
+    assertArrayEquals(new long[] {-1L, 1L}, unsignedMixed.stream().sorted().toArray());
+  }
+
+  // flip() leaves an empty bucket. stream() must not call first() or last() on it.
+  @Test
+  public void testStream_unsignedIgnoresEmptyBuckets() {
+    BitmapDataProviderSupplier[] suppliers =
+        new BitmapDataProviderSupplier[] {
+          new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+        };
+    boolean[] caches = new boolean[] {true, false};
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      for (boolean cache : caches) {
+        Roaring64NavigableMap onlyEmpty = new Roaring64NavigableMap(false, cache, supplier);
+        onlyEmpty.addLong(1L);
+        onlyEmpty.flip(1L);
+        assertEquals(0L, onlyEmpty.stream().count());
+        assertEquals(
+            Spliterator.SORTED,
+            onlyEmpty.stream().spliterator().characteristics() & Spliterator.SORTED);
+
+        // The emptied bucket is nonnegative and the remaining value is negative.
+        Roaring64NavigableMap emptiedFirst = new Roaring64NavigableMap(false, cache, supplier);
+        emptiedFirst.addLong(1L);
+        emptiedFirst.addLong(-1L);
+        emptiedFirst.flip(1L);
+        assertEquals(
+            Spliterator.SORTED,
+            emptiedFirst.stream().spliterator().characteristics() & Spliterator.SORTED);
+        assertEquals(-1L, emptiedFirst.stream().findFirst().getAsLong());
+        assertEquals(1L, emptiedFirst.stream().count());
+
+        Roaring64NavigableMap emptiedLast = new Roaring64NavigableMap(false, cache, supplier);
+        emptiedLast.addLong(1L);
+        emptiedLast.addLong(1L << 32);
+        emptiedLast.flip(1L << 32);
+        assertEquals(1L, emptiedLast.stream().findFirst().getAsLong());
+        assertEquals(1L, emptiedLast.stream().count());
+        assertEquals(
+            Spliterator.SORTED,
+            emptiedLast.stream().spliterator().characteristics() & Spliterator.SORTED);
+
+        Roaring64NavigableMap emptiedMiddle = new Roaring64NavigableMap(false, cache, supplier);
+        emptiedMiddle.addLong(1L);
+        emptiedMiddle.addLong(1L << 32);
+        emptiedMiddle.addLong(2L << 32);
+        emptiedMiddle.flip(1L << 32);
+        assertArrayEquals(new long[] {1L, 2L << 32}, emptiedMiddle.stream().toArray());
+      }
+    }
+
+    // Signed order stays sorted. The cardinality refresh must not break the iterator.
+    for (boolean cache : caches) {
+      Roaring64NavigableMap signed = new Roaring64NavigableMap(true, cache);
+      signed.addLong(-1L);
+      signed.addLong(1L);
+      signed.addLong(2L);
+      signed.flip(-1L);
+      assertEquals(
+          Spliterator.SORTED, signed.stream().spliterator().characteristics() & Spliterator.SORTED);
+      assertArrayEquals(new long[] {1L, 2L}, signed.stream().toArray());
+    }
+  }
 }

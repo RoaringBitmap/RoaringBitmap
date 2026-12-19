@@ -21,6 +21,10 @@ import java.io.ObjectOutput;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * RoaringBitmap, a compressed alternative to the BitSet.
@@ -3089,6 +3093,37 @@ public class RoaringBitmap
       container = highLowContainer.getContainerAtIndex(containerIndex);
       bit = container.previousAbsentValue((char) ((1 << 16) - 1));
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The sign is the high bit of the first and last container keys. Those keys decide {@code
+   * SORTED} without reading a container.
+   */
+  @Override
+  public IntStream stream() {
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (highKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfInt spliterator =
+        Spliterators.spliterator(
+            new ImmutableBitmapDataProvider.RoaringOfInt(getIntIterator()),
+            getLongCardinality(),
+            characteristics);
+    return StreamSupport.intStream(spliterator, false);
+  }
+
+  // Keys at or above 0x8000 hold negative ints.
+  private boolean highKeysShareSign() {
+    int size = highLowContainer.size();
+    if (size == 0) {
+      return true;
+    }
+    char firstKey = highLowContainer.getKeyAtIndex(0);
+    char lastKey = highLowContainer.getKeyAtIndex(size - 1);
+    return (firstKey < 0x8000) == (lastKey < 0x8000);
   }
 
   @Override

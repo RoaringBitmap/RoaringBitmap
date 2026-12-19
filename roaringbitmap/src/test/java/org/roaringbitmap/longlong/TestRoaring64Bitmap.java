@@ -674,6 +674,48 @@ public class TestRoaring64Bitmap {
     assertArrayEquals(new long[] {123, 124, 12123, 9999999, Long.MAX_VALUE}, arrayFromStream);
   }
 
+  // Unsigned order is not signed natural order, so the stream must not claim SORTED.
+  @Test
+  public void testStream_isUnsignedAndNotNaturallySorted() {
+    Roaring64Bitmap map = newDefaultCtor();
+    map.addLong(1);
+    map.addLong(-1);
+    assertEquals(0, map.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertArrayEquals(new long[] {1L, -1L}, map.stream().toArray());
+    assertArrayEquals(new long[] {-1L, 1L}, map.stream().sorted().toArray());
+  }
+
+  @Test
+  public void testStream_isSortedWhenEndpointsShareASign() {
+    Roaring64Bitmap empty = newDefaultCtor();
+    assertEquals(
+        Spliterator.SORTED, empty.stream().spliterator().characteristics() & Spliterator.SORTED);
+
+    Roaring64Bitmap nonnegative = newDefaultCtor();
+    nonnegative.addLong(0);
+    nonnegative.addLong(5);
+    assertEquals(
+        Spliterator.SORTED,
+        nonnegative.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, nonnegative.stream().sorted().findFirst().getAsLong());
+
+    Roaring64Bitmap wide = newDefaultCtor();
+    wide.addRange(0L, 1L << 31);
+    assertEquals(
+        Spliterator.SORTED, wide.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(0L, wide.stream().sorted().findFirst().getAsLong());
+
+    // The sign is in the high key. These values share it, and the low container is sparse.
+    Roaring64Bitmap sparse = newDefaultCtor();
+    for (int i = 1; i < 10000; i += 2) {
+      sparse.addLong(i);
+    }
+    sparse.addLong(1L << 48);
+    assertEquals(
+        Spliterator.SORTED, sparse.stream().spliterator().characteristics() & Spliterator.SORTED);
+    assertEquals(1L, sparse.stream().findFirst().getAsLong());
+  }
+
   @Test
   public void testReverseStream_matchesReverseIterator() {
     Roaring64Bitmap map = newDefaultCtor();
