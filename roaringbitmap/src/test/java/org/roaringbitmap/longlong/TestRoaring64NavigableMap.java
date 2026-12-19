@@ -190,6 +190,23 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void testRankUnsignedWithoutCache() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap(false, false);
+    map.addLong(1L);
+    map.addLong(Long.MIN_VALUE);
+
+    // -1 is above both buckets. 1<<32 sits between them.
+    assertEquals(2L, map.rankLong(-1L));
+    assertEquals(1L, map.rankLong(1L << 32));
+
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true, false);
+    signed.addLong(-1L);
+    signed.addLong(1L);
+    assertEquals(1L, signed.rankLong(0L));
+    assertEquals(2L, signed.rankLong(Long.MAX_VALUE));
+  }
+
+  @Test
   public void testAddNotAddLong() {
     Roaring64NavigableMap map = newSignedBuffered();
 
