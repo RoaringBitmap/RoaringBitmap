@@ -1547,12 +1547,15 @@ public final class BitmapContainer extends Container implements Cloneable {
     int bufferEndPos = offset + endValue;
     for (int wordIndex = 0; wordIndex < bitmap.length; wordIndex++) {
       long word = bitmap[wordIndex];
-      int bufferWordStart = offset + (wordIndex << 6);
-      int bufferWordEnd = bufferWordStart + 64;
-      if (bufferWordStart >= bufferEndPos) {
+      int containerWordStart = wordIndex << 6;
+      // Clip in container coordinates. The relative word end wraps at 2^31, and a
+      // negative offset makes an unsigned comparison of those offsets take the whole word.
+      if (containerWordStart >= endValue) {
         return;
       }
-      if (bufferEndPos < bufferWordEnd) {
+      int bufferWordStart = offset + containerWordStart;
+      int containerWordEnd = containerWordStart + 64;
+      if (endValue < containerWordEnd) {
         // we end on this word
 
         // some special cases for efficiency
@@ -1585,7 +1588,7 @@ public final class BitmapContainer extends Container implements Cloneable {
           return;
         }
       } else {
-        addWholeWordToRangeConsumer(word, bufferWordStart, bufferWordEnd, rrc);
+        addWholeWordToRangeConsumer(word, bufferWordStart, bufferWordStart + 64, rrc);
       }
     }
   }
