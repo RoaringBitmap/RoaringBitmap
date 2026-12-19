@@ -3906,4 +3906,159 @@ public class TestRoaring64NavigableMap {
     signed.addLong(-4L);
     assertEquals(201L, Roaring64NavigableMap.andCardinality(signed, unsigned));
   }
+
+  // The first newEmpty() is a RoaringBitmap and the next is mutable. An empty
+  // operand must not take that first bitmap, so the following add stays roaring.
+  @Test
+  public void emptyOperandDoesNotConsumeAStatefulSupplier() {
+    BitmapDataProvider[] next = new BitmapDataProvider[] {new RoaringBitmap()};
+    BitmapDataProviderSupplier stateful =
+        new BitmapDataProviderSupplier() {
+          @Override
+          public BitmapDataProvider newEmpty() {
+            BitmapDataProvider bitmap = next[0];
+            next[0] = new MutableRoaringBitmap();
+            return bitmap;
+          }
+        };
+    Roaring64NavigableMap map = new Roaring64NavigableMap(stateful);
+    Roaring64NavigableMap empty = new Roaring64NavigableMap();
+    assertEquals(0L, Roaring64NavigableMap.and(map, empty).getLongCardinality());
+    assertEquals(0L, Roaring64NavigableMap.or(empty, map).getLongCardinality());
+    map.addLong(1L);
+    assertTrue(map.getHighToBitmap().get(0) instanceof RoaringBitmap);
+  }
+
+  @Test
+  public void andCardinalityUsesTheHighJustPastTheSeekRun() {
+    Roaring64NavigableMap small = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    for (int high : new int[] {0, 65, 130}) {
+      small.addLong(((long) high) << 32 | 1L);
+    }
+    for (int high = 0; high <= 200; high++) {
+      large.addLong(((long) high) << 32 | 1L);
+    }
+    assertEquals(3L, Roaring64NavigableMap.andCardinality(small, large));
+    assertEquals(3L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void andCardinalitySeeksWhenTheNextHighIsStillBehind() {
+    Roaring64NavigableMap small = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    small.addLong(1L);
+    small.addLong((130L << 32) | 1L);
+    for (int high = 0; high <= 200; high++) {
+      large.addLong(((long) high) << 32 | 1L);
+    }
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(small, large));
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void andCardinalityLooksUpAtMostFourMixedHighs() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int high = 0; high < 4; high++) {
+      long value = ((long) high) << 32 | 1L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    unsigned.addLong(-1L);
+    assertEquals(4L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(4L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+
+    signed.addLong((4L << 32) | 1L);
+    unsigned.addLong((4L << 32) | 1L);
+    assertEquals(5L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(5L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
+  public void andCardinalitySeeksASkewedMixedSignPrefix() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int high = 0; high < 20; high++) {
+      long value = ((long) high) << 32 | 1L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    for (int high = 20; high <= 1300; high++) {
+      unsigned.addLong(((long) high) << 32 | 2L);
+    }
+    unsigned.addLong(-1L);
+    assertEquals(20L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(20L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
+  public void andCardinalitySeeksBothSignsWhenOrderDiffers() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int high = 0; high < 20; high++) {
+      long value = ((long) high) << 32 | 1L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    for (int high = 20; high <= 1500; high++) {
+      unsigned.addLong(((long) high) << 32 | 2L);
+    }
+    long negative = ((long) -2) << 32 | 6L;
+    signed.addLong(negative);
+    unsigned.addLong(negative);
+    unsigned.addLong(-1L);
+    assertEquals(21L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(21L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
+  public void andCardinalityKeepsTheHighJustPastAMixedSeek() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int high : new int[] {0, 65, 130, 195, 260}) {
+      long value = ((long) high) << 32 | 1L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    for (int high = 0; high <= 400; high++) {
+      unsigned.addLong(((long) high) << 32 | 1L);
+    }
+    unsigned.addLong(-1L);
+    assertEquals(5L, Roaring64NavigableMap.andCardinality(signed, unsigned));
+    assertEquals(5L, Roaring64NavigableMap.andCardinality(unsigned, signed));
+  }
+
+  @Test
+  public void sizeInBytesKeepsRemovedBitmapClassCapacity() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(0L);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    for (int high = 1; high <= 100; high++) {
+      mutable.addLong(((long) high) << 32);
+    }
+    map.or(mutable);
+    for (int high = 1; high <= 100; high++) {
+      map.removeLong(((long) high) << 32);
+    }
+    for (int high = 1; high <= 99; high++) {
+      map.addLong(((long) high) << 32);
+    }
+
+    Roaring64NavigableMap live = new Roaring64NavigableMap();
+    live.addLong(0L);
+    Roaring64NavigableMap liveMutable =
+        new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    for (int high = 1; high <= 99; high++) {
+      liveMutable.addLong(((long) high) << 32);
+    }
+    live.or(liveMutable);
+    // 100 remembered highs grow the table 16, 32, 64, 128, 256. Restoring 99
+    // leaves one entry and does not shrink the table.
+    long remembered = 48L + 16L + 4L * 256 + 48L;
+    assertEquals(live.getLongSizeInBytes() + remembered, map.getLongSizeInBytes());
+
+    map.clear();
+    assertEquals(new Roaring64NavigableMap().getLongSizeInBytes(), map.getLongSizeInBytes());
+  }
 }
