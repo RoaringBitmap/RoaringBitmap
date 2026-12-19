@@ -15,6 +15,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -108,6 +109,101 @@ public class BufferBSITest {
               Assertions.assertTrue(bsiValue.getRight());
               Assertions.assertEquals((int) bsiValue.getKey(), x);
             });
+  }
+
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    List<Pair<Integer, Integer>> values = new ArrayList<>();
+    values.add(Pair.newPair(0, 1 << 20));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair(column, 1));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1 << 20, index.getValue(0).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1, index.getValue(column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 0), Pair.newPair(0, 1)));
+    Assertions.assertEquals(0, index.getValue(1).getKey());
+    Assertions.assertEquals(1, index.getValue(0).getKey());
+    Assertions.assertEquals(1, index.getValue(2).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+
+    index.setValue(3, 1 << 20);
+    index.setValue(3, 2);
+    Assertions.assertEquals(2, index.getValue(3).getKey());
+  }
+
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(0, 4);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 1), Pair.newPair(2, 8)));
+
+    Assertions.assertEquals(1, index.getValue(1).getKey());
+    Assertions.assertEquals(8, index.getValue(2).getKey());
+    Assertions.assertEquals(4, index.getValue(0).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(2));
+  }
+
+  @Test
+  public void removedExistenceClearsStaleSliceBits() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(6, 4);
+    index.getExistenceBitmap().remove(6);
+    MutableBitSliceIndex copy = index.clone();
+
+    index.setValue(6, 1);
+    copy.setValue(6, 1);
+
+    Assertions.assertEquals(1, index.getValue(6).getKey());
+    Assertions.assertTrue(index.getValue(6).getRight());
+    Assertions.assertEquals(1, copy.getValue(6).getKey());
+
+    index.setValue(8, 1 << 20);
+    index.setValue(9, 1);
+    Assertions.assertEquals(1 << 20, index.getValue(8).getKey());
+    Assertions.assertEquals(1, index.getValue(9).getKey());
+  }
+
+  @Test
+  public void setValuesSuppliedBoundsGrowsForOutsideValues() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(0, 4);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 8), Pair.newPair(2, 0)), 4, 4);
+
+    Assertions.assertEquals(8, index.getValue(1).getKey());
+    Assertions.assertEquals(0, index.getValue(2).getKey());
+    Assertions.assertTrue(index.getValue(2).getRight());
+    Assertions.assertEquals(4, index.getValue(0).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(1));
+  }
+
+  @Test
+  public void setValuesRepeatedColumnClearsThePreviousWideValue() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(7, 1 << 10);
+
+    index.setValues(
+        Arrays.asList(
+            Pair.newPair(1, 1),
+            Pair.newPair(7, 1 << 20),
+            Pair.newPair(7, 3),
+            Pair.newPair(8, 1 << 21)));
+
+    Assertions.assertEquals(1, index.getValue(1).getKey());
+    Assertions.assertEquals(3, index.getValue(7).getKey());
+    Assertions.assertEquals(1 << 21, index.getValue(8).getKey());
+    Assertions.assertFalse(index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(7));
   }
 
   @Test
@@ -613,5 +709,19 @@ public class BufferBSITest {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  public void testSetValueClearsBitsSetThroughASlice() {
+    MutableBitSliceIndex bsi = new MutableBitSliceIndex(0, 7);
+    bsi.setValue(1, 7);
+    bsi.getMutableSlice(2).add(5);
+    bsi.setValue(5, 1);
+    Assertions.assertEquals(1, (int) bsi.getValue(5).getKey());
+
+    bsi.addDigit(MutableRoaringBitmap.bitmapOf(6), 2);
+    bsi.setValues(Arrays.asList(Pair.newPair(6, 1), Pair.newPair(7, 2)));
+    Assertions.assertEquals(1, (int) bsi.getValue(6).getKey());
+    Assertions.assertEquals(2, (int) bsi.getValue(7).getKey());
   }
 }

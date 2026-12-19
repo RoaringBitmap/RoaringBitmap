@@ -293,18 +293,48 @@ public class Roaring64BitmapSliceIndex {
    */
   public void setValue(long columnId, long value) {
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedSliceMask());
   }
 
-  private void setValueInternal(long columnId, long value) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
-      if ((value & (1L << i)) > 0) {
-        this.bA[i].add(columnId);
-      } else {
-        this.bA[i].remove(columnId);
+  // Slices that never received a bit stay out of the mask. remove() allocates a key
+  // even when the slice does not hold the column.
+  private long populatedSliceMask() {
+    long mask = 0;
+    int depth = Math.min(this.bA.length, 64);
+    for (int i = 0; i < depth; i++) {
+      if (!this.bA[i].isEmpty()) {
+        mask |= 1L << i;
       }
     }
+    return mask;
+  }
+
+  private long setValueInternal(long columnId, long value, long populated) {
+    int depth = this.bA.length;
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    if (width > depth) {
+      width = depth;
+    }
+    long added = 0;
+    for (int i = 0; i < width; i++) {
+      if (((value >>> i) & 1L) != 0) {
+        this.bA[i].add(columnId);
+        added |= 1L << i;
+      }
+    }
+    // Clear the stored bits that the new value drops. A column missing from ebM can still
+    // have bits, as callers can edit the existence bitmap and the slices.
+    long pending = populated & ~value;
+    while (pending != 0) {
+      int i = Long.numberOfTrailingZeros(pending);
+      this.bA[i].remove(columnId);
+      pending &= pending - 1;
+    }
+    for (int i = 64; i < depth; i++) {
+      this.bA[i].remove(columnId);
+    }
     this.ebM.add(columnId);
+    return populated | added;
   }
 
   private void ensureCapacityInternal(long minValue, long maxValue) {
@@ -312,11 +342,15 @@ public class Roaring64BitmapSliceIndex {
       this.minValue = minValue;
       this.maxValue = maxValue;
       grow(64 - Long.numberOfLeadingZeros(maxValue));
-    } else if (this.minValue > minValue) {
-      this.minValue = minValue;
-    } else if (this.maxValue < maxValue) {
-      this.maxValue = maxValue;
-      grow(64 - Long.numberOfLeadingZeros(maxValue));
+    } else {
+      // A batch can move both ends. Only a higher maximum needs another slice.
+      if (this.minValue > minValue) {
+        this.minValue = minValue;
+      }
+      if (this.maxValue < maxValue) {
+        this.maxValue = maxValue;
+        grow(64 - Long.numberOfLeadingZeros(maxValue));
+      }
     }
   }
 
@@ -342,8 +376,9 @@ public class Roaring64BitmapSliceIndex {
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
     ensureCapacityInternal(minValue, maxValue);
+    long populated = populatedSliceMask();
     for (Pair<Long, Long> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      populated = setValueInternal(pair.getKey(), pair.getValue(), populated);
     }
   }
 
