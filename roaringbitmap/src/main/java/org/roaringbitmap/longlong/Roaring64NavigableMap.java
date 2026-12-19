@@ -824,54 +824,56 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
     boolean touched = false;
     int earliestTouched = 0;
-    for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
-      // Keep object to prevent auto-boxing
-      Integer high = e2.getKey();
+    try {
+      for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
+        // Keep object to prevent auto-boxing
+        Integer high = e2.getKey();
 
-      BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
+        BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
-      BitmapDataProvider lowBitmap2 = e2.getValue();
+        BitmapDataProvider lowBitmap2 = e2.getValue();
 
-      if (lowBitmap1 == null) {
-        // Clone to prevent future modification of this modifying the input Bitmap
-        BitmapDataProvider lowBitmap2Clone;
-        if (lowBitmap2 instanceof RoaringBitmap) {
-          lowBitmap2Clone = ((RoaringBitmap) lowBitmap2).clone();
-        } else if (lowBitmap2 instanceof MutableRoaringBitmap) {
-          lowBitmap2Clone = ((MutableRoaringBitmap) lowBitmap2).clone();
+        // Record the high before the update. A later bucket can throw after this one changed.
+        if (!touched || compare(high, earliestTouched) < 0) {
+          earliestTouched = high;
+        }
+        touched = true;
+
+        if (lowBitmap1 == null) {
+          // Clone to prevent future modification of this modifying the input Bitmap
+          BitmapDataProvider lowBitmap2Clone;
+          if (lowBitmap2 instanceof RoaringBitmap) {
+            lowBitmap2Clone = ((RoaringBitmap) lowBitmap2).clone();
+          } else if (lowBitmap2 instanceof MutableRoaringBitmap) {
+            lowBitmap2Clone = ((MutableRoaringBitmap) lowBitmap2).clone();
+          } else {
+            throw new UnsupportedOperationException(
+                ".naivelazyor(...) over " + getClassName(lowBitmap2));
+          }
+
+          pushBitmapForHigh(high, lowBitmap2Clone);
+        } else if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
+          RoaringBitmapPrivate.naivelazyor((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
+        } else if (lowBitmap1 instanceof MutableRoaringBitmap
+            && lowBitmap2 instanceof MutableRoaringBitmap) {
+          MutableRoaringBitmapPrivate.naivelazyor(
+              (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
         } else {
           throw new UnsupportedOperationException(
-              ".naivelazyor(...) over " + getClassName(lowBitmap2));
+              ".naivelazyor(...) over "
+                  + getClassName(lowBitmap1)
+                  + " and "
+                  + getClassName(lowBitmap2));
         }
-
-        pushBitmapForHigh(high, lowBitmap2Clone);
-      } else if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
-        RoaringBitmapPrivate.naivelazyor((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-      } else if (lowBitmap1 instanceof MutableRoaringBitmap
-          && lowBitmap2 instanceof MutableRoaringBitmap) {
-        MutableRoaringBitmapPrivate.naivelazyor(
-            (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
-      } else {
-        throw new UnsupportedOperationException(
-            ".naivelazyor(...) over "
-                + getClassName(lowBitmap1)
-                + " and "
-                + getClassName(lowBitmap2));
       }
-
-      // The other map may use the opposite signedness, so its iteration order is not
-      // this map's order. Keep the earliest high in receiver order.
-      if (!touched || compare(high, earliestTouched) < 0) {
-        earliestTouched = high;
+    } finally {
+      if (touched && doCacheCardinalities) {
+        if (!pendingLazyOr || compare(earliestTouched, pendingLazyOrHigh) < 0) {
+          pendingLazyOrHigh = earliestTouched;
+        }
+        pendingLazyOr = true;
+        invalidateAboveHigh(pendingLazyOrHigh);
       }
-      touched = true;
-    }
-    if (touched && doCacheCardinalities) {
-      if (!pendingLazyOr || compare(earliestTouched, pendingLazyOrHigh) < 0) {
-        pendingLazyOrHigh = earliestTouched;
-      }
-      pendingLazyOr = true;
-      invalidateAboveHigh(pendingLazyOrHigh);
     }
   }
 

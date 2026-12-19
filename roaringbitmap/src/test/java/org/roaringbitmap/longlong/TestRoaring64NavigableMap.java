@@ -2137,6 +2137,28 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void failedLazyOrStillDropsTheBucketsItChanged() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap();
+    left.addLong(1L);
+    left.addLong(1L << 32);
+    assertEquals(2L, left.getLongCardinality());
+
+    Roaring64NavigableMap right = new Roaring64NavigableMap();
+    right.addLong(2L);
+    MutableRoaringBitmap foreign = new MutableRoaringBitmap();
+    foreign.add(1);
+    right.getHighToBitmap().put(1, foreign);
+
+    assertThrows(UnsupportedOperationException.class, () -> left.naivelazyor(right));
+    left.repairAfterLazy();
+
+    assertEquals(3L, left.getLongCardinality());
+    assertTrue(left.contains(1L));
+    assertTrue(left.contains(2L));
+    assertTrue(left.contains(1L << 32));
+  }
+
+  @Test
   public void lazyOrIntoLastBucketKeepsEarlierPrefix() {
     Roaring64NavigableMap map = new Roaring64NavigableMap();
     int buckets = 8;
