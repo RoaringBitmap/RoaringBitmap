@@ -5,6 +5,7 @@ import static org.roaringbitmap.Util.toUnsignedLong;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.ABSENT;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.PRESENT;
 
+import org.roaringbitmap.RelativeRangeConsumer;
 import org.roaringbitmap.RoaringBitmap;
 import org.roaringbitmap.TestAdversarialInputs;
 import org.roaringbitmap.ValidationRangeConsumer;
@@ -2711,6 +2712,133 @@ public class TestRoaring64Bitmap {
             new ValidationRangeConsumer.Value[] {PRESENT, PRESENT, ABSENT, ABSENT, ABSENT});
     bitmap.forAllInRange(9998, 5, consumer4);
     assertEquals(5, consumer4.getNumberOfValuesConsumed());
+  }
+
+  @Test
+  public void testRangeAcrossLongMaxValue() {
+    List<Long> fromAdapter = new ArrayList<>();
+    new LongConsumerRelativeRangeAdapter(Long.MAX_VALUE - 1, fromAdapter::add)
+        .acceptAllPresent(0, 3);
+    assertEquals(
+        Arrays.asList(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MIN_VALUE), fromAdapter);
+
+    Roaring64Bitmap bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MAX_VALUE);
+    ValidationRangeConsumer beforeMax =
+        ValidationRangeConsumer.validateContinuous(1, ValidationRangeConsumer.Value.ABSENT);
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 1, beforeMax);
+    assertEquals(1, beforeMax.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    bitmap.addLong(Long.MIN_VALUE);
+    ValidationRangeConsumer across =
+        ValidationRangeConsumer.validate(
+            new ValidationRangeConsumer.Value[] {ABSENT, ABSENT, PRESENT});
+    bitmap.forAllInRange(Long.MAX_VALUE - 1, 3, across);
+    assertEquals(3, across.getNumberOfValuesConsumed());
+
+    bitmap = new Roaring64Bitmap();
+    for (int i = 0; i < 20; i++) {
+      bitmap.addLong(Long.MAX_VALUE - 10 + i);
+    }
+    bitmap.runOptimize();
+    List<Long> found = new ArrayList<>();
+    bitmap.forEachInRange(Long.MAX_VALUE - 10, 20, found::add);
+    assertEquals(20, found.size());
+    for (int i = 0; i < 20; i++) {
+      assertEquals(Long.MAX_VALUE - 10 + i, found.get(i).longValue());
+    }
+  }
+
+  @Test
+  public void testRangesNearUnsignedBoundariesMatchContains() {
+    Random random = new Random(948);
+    // the first and the last container, and the ones around Long.MAX_VALUE and 2^32
+    long[] boundaries = {0L, 1L << 32, Long.MIN_VALUE, -(1L << 16)};
+    for (long boundary : boundaries) {
+      for (int density = 0; density < 4; density++) {
+        Roaring64Bitmap bitmap = new Roaring64Bitmap();
+        for (int container = -2; container <= 2; container++) {
+          if (random.nextInt(4) == 0) {
+            continue; // leave a gap
+          }
+          long base = boundary + ((long) container << 16);
+          if (density == 0) {
+            bitmap.addLong(base + random.nextInt(1 << 16));
+          } else if (density == 1) {
+            for (int i = 0; i < (1 << 16); i++) {
+              bitmap.addLong(base + i);
+            }
+          } else {
+            for (int i = 0; i < (1 << 16); i += 1 + random.nextInt(density == 2 ? 4 : 400)) {
+              bitmap.addLong(base + i);
+            }
+          }
+        }
+        bitmap.runOptimize();
+        for (int range = 0; range < 60; range++) {
+          long start = boundary + random.nextInt(1 << 18) - (1 << 17);
+          if (random.nextInt(4) == 0) {
+            start &= -(1L << 16);
+          }
+          int length = 1 + random.nextInt(random.nextBoolean() ? 100 : 1 << 18);
+          if (start < 0 && -start < length) {
+            length = (int) -start; // end at the largest unsigned value
+          }
+          assertRangeMatchesContains(bitmap, start, length);
+        }
+        assertRangeMatchesContains(bitmap, -1L, 1);
+        assertRangeMatchesContains(bitmap, -10L, 10);
+        assertRangeMatchesContains(bitmap, -(1L << 16), 1);
+        assertRangeMatchesContains(bitmap, -(1L << 16), 1 << 16);
+      }
+    }
+  }
+
+  private static void assertRangeMatchesContains(Roaring64Bitmap bitmap, long start, int length) {
+    BitSet present = new BitSet();
+    int[] next = {0};
+    bitmap.forAllInRange(
+        start,
+        length,
+        new RelativeRangeConsumer() {
+          private void consume(int from, int to, boolean value) {
+            assertEquals(next[0], from);
+            present.set(from, to, value);
+            next[0] = to;
+          }
+
+          @Override
+          public void acceptPresent(int relativePos) {
+            consume(relativePos, relativePos + 1, true);
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            consume(relativePos, relativePos + 1, false);
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            consume(relativeFrom, relativeTo, true);
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            consume(relativeFrom, relativeTo, false);
+          }
+        });
+    assertEquals(length, next[0]);
+
+    BitSet expected = new BitSet();
+    for (int i = 0; i < length; i++) {
+      expected.set(i, bitmap.contains(start + i));
+    }
+    assertEquals(expected, present);
+
+    BitSet visited = new BitSet();
+    bitmap.forEachInRange(start, length, value -> visited.set((int) (value - start)));
+    assertEquals(expected, visited);
   }
 
   @Test
