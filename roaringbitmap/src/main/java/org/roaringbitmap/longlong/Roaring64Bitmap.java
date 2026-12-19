@@ -39,6 +39,10 @@ import java.util.stream.StreamSupport;
  */
 public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
 
+  // Default id of this class in RoaringBitmap 1.6.31. stream() and
+  // deserializePortable(ByteBuffer) must not change it.
+  private static final long serialVersionUID = -7252481133356733910L;
+
   private HighLowContainer highLowContainer;
 
   public Roaring64Bitmap() {
