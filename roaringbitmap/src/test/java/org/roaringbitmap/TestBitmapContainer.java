@@ -19,11 +19,13 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.roaringbitmap.buffer.MappeableBitmapContainer;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.NoSuchElementException;
@@ -1730,5 +1732,80 @@ public class TestBitmapContainer {
     assertEquals(65 * 64, repaired.getCardinality());
     assertEquals(Boolean.TRUE, repaired.validate());
     assertFalse(repaired.contains((char) (65 * 64)));
+  }
+
+  @Test
+  public void selectIgnoresSpareWords() {
+    long[] bits = new long[1025];
+    bits[0] = 1L;
+    bits[1] = 1L;
+    bits[2] = 1L;
+    bits[1024] = 1L;
+    BitmapContainer container = new BitmapContainer(bits, 3);
+    assertEquals(128, container.select(2));
+
+    int[] seen = {0};
+    container.forEach((char) 0, value -> seen[0]++);
+    assertEquals(3, seen[0]);
+  }
+
+  @Test
+  public void limitedBufferSelectIgnoresSpareWords() {
+    long[] raw = new long[1025];
+    raw[0] = 1L;
+    raw[1] = 1L;
+    raw[2] = 1L;
+    raw[1024] = 1L;
+    LongBuffer buffer = LongBuffer.wrap(raw, 0, 1024);
+    MappeableBitmapContainer container = new MappeableBitmapContainer(buffer, 3);
+    assertEquals(128, container.select(2));
+
+    int[] seen = {0};
+    container.forEach((char) 0, value -> seen[0]++);
+    assertEquals(3, seen[0]);
+  }
+
+  @Test
+  public void fillArrayIgnoresWordsPastAContainer() {
+    long[] bits = new long[1025];
+    bits[0] = 1L;
+    bits[1024] = 2L;
+    char[] values = new char[4];
+    Util.fillArray(bits, values, bits.length);
+    assertEquals(0, values[0]);
+    assertEquals(0, values[1]);
+  }
+
+  @Test
+  public void sparseAndIgnoresASpareWord() {
+    long[] leftBits = new long[1025];
+    long[] rightBits = new long[1025];
+    leftBits[0] = 1L;
+    rightBits[0] = 1L;
+    leftBits[1024] = 1L;
+    rightBits[1024] = 1L;
+    Container and = new BitmapContainer(leftBits, 1).and(new BitmapContainer(rightBits, 1));
+    assertEquals(1, and.getCardinality());
+    assertTrue(and.contains((char) 0));
+
+    long[] shortBits = new long[1024];
+    shortBits[0] = 1L;
+    Container mixed = new BitmapContainer(leftBits, 1).and(new BitmapContainer(shortBits, 1));
+    assertEquals(1, mixed.getCardinality());
+    assertTrue(mixed.contains((char) 0));
+  }
+
+  @Test
+  public void denseIandForEachSkipsSpareWords() {
+    long[] wide = new long[1025];
+    Arrays.fill(wide, 0, 65, -1L);
+    wide[1024] = 1L;
+    BitmapContainer left = new BitmapContainer(wide, 65 * 64);
+    BitmapContainer right = new BitmapContainer(0, 65 * 64);
+    Container result = left.iand(right);
+    assertEquals(65 * 64, result.getCardinality());
+    int[] seen = {0};
+    result.forEach((char) 0, value -> seen[0]++);
+    assertEquals(result.getCardinality(), seen[0]);
   }
 }

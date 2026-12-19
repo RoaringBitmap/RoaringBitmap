@@ -189,6 +189,24 @@ public class BufferBSITest {
   }
 
   @Test
+  public void rangeGESkipsAColumnRemovedBeforeAHintedBatch() {
+    MutableBitSliceIndex index = new MutableBitSliceIndex();
+    index.setValue(5, 100);
+    index.getExistenceBitmap().remove(5);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 1), Pair.newPair(2, 2)), 1000, 0);
+
+    ImmutableRoaringBitmap ge = index.compare(BitmapSliceIndex.Operation.GE, 50, 0, null);
+    Assertions.assertTrue(ge.isEmpty());
+
+    MutableRoaringBitmap filter = new MutableRoaringBitmap();
+    filter.add(5);
+    filter.add(1);
+    ImmutableRoaringBitmap filtered = index.compare(BitmapSliceIndex.Operation.GE, 50, 0, filter);
+    Assertions.assertFalse(filtered.contains(5));
+  }
+
+  @Test
   public void setValuesRepeatedColumnClearsThePreviousWideValue() {
     MutableBitSliceIndex index = new MutableBitSliceIndex();
     index.setValue(7, 1 << 10);
