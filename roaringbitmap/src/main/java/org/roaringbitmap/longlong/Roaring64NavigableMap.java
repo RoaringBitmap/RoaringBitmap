@@ -401,6 +401,14 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
   }
 
+  // A static or, and, or andNot may still push another class. Adopt only after
+  // an in-place update, once every live bucket is the imported class.
+  private void adoptUniformImport() {
+    if (nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs) {
+      adoptFromRemaining();
+    }
+  }
+
   private void adopt(Class<? extends BitmapDataProvider> bitmapClass) {
     if (bitmapClass == MutableRoaringBitmap.class) {
       supplier = new MutableRoaringBitmapSupplier();
@@ -485,12 +493,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         removedBitmapClass = null;
       }
     }
-    // Every bucket is the imported class: later adds use it, so a restored high matches.
+    // The first foreign bucket is not the finished set. In-place or, xor, and
+    // naivelazyor adopt afterwards, when every live bucket is this class.
     if (!produces(bitmap.getClass())) {
       bucketsOfOtherClass++;
-      if (bucketsOfOtherClass == nonEmptyHighs) {
-        adopt(bitmap.getClass());
-      }
     }
   }
 
@@ -995,6 +1001,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
                 + getClassName(lowBitmap2));
       }
     }
+    adoptUniformImport();
   }
 
   /**
@@ -1050,6 +1057,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       // x2 may order highs differently, so the first entry is not always the lowest.
       invalidateAboveHigh(high);
     }
+    adoptUniformImport();
   }
 
   /**
@@ -1324,6 +1332,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       // x2 may order highs differently, so the first entry is not always the lowest.
       invalidateAboveHigh(high);
     }
+    adoptUniformImport();
   }
 
   /**
