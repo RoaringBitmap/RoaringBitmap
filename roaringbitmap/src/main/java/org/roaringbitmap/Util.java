@@ -309,10 +309,14 @@ public final class Util {
   public static void fillArrayAND(
       final char[] container, final long[] bitmap1, final long[] bitmap2) {
     int pos = 0;
-    if (bitmap1.length != bitmap2.length) {
+    // A container is 1024 words. A longer array is caller scratch, not more bits.
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
+    int n1 = bitmap1.length < maxWords ? bitmap1.length : maxWords;
+    int n2 = bitmap2.length < maxWords ? bitmap2.length : maxWords;
+    if (n1 != n2) {
       throw new IllegalArgumentException("not supported");
     }
-    for (int k = 0; k < bitmap1.length; ++k) {
+    for (int k = 0; k < n1; ++k) {
       long bitset = bitmap1[k] & bitmap2[k];
       while (bitset != 0) {
         container[pos++] = (char) (k * 64 + numberOfTrailingZeros(bitset));
@@ -1336,7 +1340,11 @@ public final class Util {
   public static void fillArray(long[] bitmap, final char[] array, int words) {
     int pos = 0;
     int base = 0;
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
     int n = words < bitmap.length ? words : bitmap.length;
+    if (n > maxWords) {
+      n = maxWords;
+    }
     for (int k = 0; k < n; ++k) {
       long bitset = bitmap[k];
       while (bitset != 0) {

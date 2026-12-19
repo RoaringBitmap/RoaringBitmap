@@ -1338,10 +1338,11 @@ public final class BitmapContainer extends Container implements Cloneable {
 
   @Override
   public char select(int j) {
+    int wordCount = usedWords();
     if ( // cardinality != -1 && // omitted as (-1>>>1) > j as j < (1<<16)
     cardinality >>> 1 < j && j < cardinality) {
       int leftover = cardinality - j;
-      for (int k = bitmap.length - 1; k >= 0; --k) {
+      for (int k = wordCount - 1; k >= 0; --k) {
         long w = bitmap[k];
         if (w != 0) {
           int bits = Long.bitCount(w);
@@ -1353,7 +1354,7 @@ public final class BitmapContainer extends Container implements Cloneable {
       }
     } else {
       int leftover = j;
-      for (int k = 0; k < bitmap.length; ++k) {
+      for (int k = 0; k < wordCount; ++k) {
         long w = bitmap[k];
         if (w != 0) {
           int bits = Long.bitCount(bitmap[k]);
@@ -1514,7 +1515,8 @@ public final class BitmapContainer extends Container implements Cloneable {
   @Override
   public void forEach(char msb, IntConsumer ic) {
     int high = msb << 16;
-    for (int x = 0; x < bitmap.length; ++x) {
+    int n = usedWords();
+    for (int x = 0; x < n; ++x) {
       long w = bitmap[x];
       while (w != 0) {
         ic.accept(((x << 6) + numberOfTrailingZeros(w)) | high);
