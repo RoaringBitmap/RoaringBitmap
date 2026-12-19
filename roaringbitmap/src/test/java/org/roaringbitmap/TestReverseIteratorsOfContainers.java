@@ -1,8 +1,10 @@
 package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.google.common.primitives.Chars;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -161,6 +163,32 @@ public class TestReverseIteratorsOfContainers {
     container = converter.apply(container);
     PeekableCharIterator it = container.getReverseCharIterator();
     it.advanceIfNeeded((char) 0);
+  }
+
+  // A seek inside the current word must not reload bits next() already cleared.
+  @Test
+  public void reverseBitmapSeekDoesNotRestoreConsumedBits() {
+    BitmapContainer container = new BitmapContainer();
+    container.add((char) 10);
+    container.add((char) 65);
+    container.add((char) 70);
+    container.add((char) 80);
+
+    PeekableCharIterator it = container.getReverseCharIterator();
+    assertEquals(80, it.next());
+    it.advanceIfNeeded((char) 90);
+    assertEquals(70, it.peekNext());
+    it.advanceIfNeeded((char) 70);
+    assertEquals(70, it.next());
+    it.advanceIfNeeded((char) 80);
+    assertEquals(65, it.peekNext());
+    it.advanceIfNeeded((char) 10);
+    assertEquals(10, it.next());
+    assertFalse(it.hasNext());
+
+    PeekableCharIterator fresh = container.getReverseCharIterator();
+    fresh.advanceIfNeeded((char) 70);
+    assertEquals(70, fresh.peekNext());
   }
 
   private static char[] takeSortedAndDistinct(Random source, int count) {

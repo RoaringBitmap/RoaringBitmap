@@ -3,6 +3,7 @@ package org.roaringbitmap;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.RoaringBitmapWriter.writer;
 import static org.roaringbitmap.SeededTestData.TestDataSet.testCase;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
+import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -128,6 +130,18 @@ public class RoaringBitmapBatchIteratorTest {
   public static Stream<Arguments> params() {
     return Stream.of(BITMAPS)
         .flatMap(bitmap -> IntStream.of(SIZES).mapToObj(i -> Arguments.of(bitmap, i)));
+  }
+
+  @Test
+  public void testBatchIteratorNextWithoutHasNext() {
+    IntIterator iterator =
+        RoaringBitmap.bitmapOf(5, 7, 9).getBatchIterator().asIntIterator(new int[2]);
+
+    assertEquals(5, iterator.next());
+    assertEquals(7, iterator.next());
+    assertEquals(9, iterator.next());
+    assertFalse(iterator.hasNext());
+    assertThrows(NoSuchElementException.class, iterator::next);
   }
 
   @ParameterizedTest(name = "offset={1}")

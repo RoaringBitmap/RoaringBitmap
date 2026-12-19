@@ -2606,6 +2606,17 @@ public class TestRunContainer {
     }
   }
 
+  // A packed array is reallocated by ior. Union with self must not read the fresh zeros.
+  @Test
+  public void iorSelfDoesNotInventAZeroRun() {
+    RunContainer container = new RunContainer(new char[] {1, 0, 3, 0}, 2);
+    Container result = container.ior(container);
+    assertEquals(2, result.getCardinality());
+    assertFalse(result.contains((char) 0));
+    assertTrue(result.contains((char) 1));
+    assertTrue(result.contains((char) 3));
+  }
+
   @Test
   public void orFullToRunContainer() {
     Container rc = Container.rangeOfOnes(0, 1 << 15);

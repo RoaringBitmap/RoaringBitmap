@@ -1848,6 +1848,18 @@ public class TestRunContainer {
     }
   }
 
+  // A packed buffer is reallocated by ior. Union with self must not read the fresh zeros.
+  @Test
+  public void iorSelfDoesNotInventAZeroRun() {
+    MappeableRunContainer container =
+        new MappeableRunContainer(CharBuffer.wrap(new char[] {1, 0, 3, 0}), 2);
+    MappeableContainer result = container.ior(container);
+    assertEquals(2, result.getCardinality());
+    assertFalse(result.contains((char) 0));
+    assertTrue(result.contains((char) 1));
+    assertTrue(result.contains((char) 3));
+  }
+
   @Test
   public void safeSerialization() throws Exception {
     System.out.println("write safeSerialization"); /******************************/
