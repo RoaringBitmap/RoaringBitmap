@@ -10,6 +10,7 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -251,20 +252,25 @@ public class Roaring64BitmapSliceIndex {
     this.runOptimized = buffer.get() == (byte) 1;
 
     // read ebm
-    Roaring64Bitmap ebm = new Roaring64Bitmap();
-    ebm.deserialize(buffer);
-    this.ebM = ebm;
-    // read back
-    buffer.position(buffer.position() + ebm.getSizeInBytes());
+    this.ebM = readBitmap(buffer);
     int bitDepth = buffer.getInt();
     Roaring64Bitmap[] ba = new Roaring64Bitmap[bitDepth];
     for (int i = 0; i < bitDepth; i++) {
-      Roaring64Bitmap rb = new Roaring64Bitmap();
-      rb.deserialize(buffer);
-      ba[i] = rb;
-      buffer.position(buffer.position() + rb.getSizeInBytes());
+      ba[i] = readBitmap(buffer);
     }
     this.bA = ba;
+  }
+
+  /**
+   * Reads one bitmap and leaves the buffer just past it. A little-endian duplicate reports the
+   * bytes actually read. serializedSizeInBytes() can be smaller after empty containers are dropped.
+   */
+  private static Roaring64Bitmap readBitmap(ByteBuffer buffer) throws IOException {
+    ByteBuffer littleEndian = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    Roaring64Bitmap rb = new Roaring64Bitmap();
+    rb.deserialize(littleEndian);
+    buffer.position(buffer.position() + littleEndian.position());
+    return rb;
   }
 
   public int serializedSizeInBytes() {
