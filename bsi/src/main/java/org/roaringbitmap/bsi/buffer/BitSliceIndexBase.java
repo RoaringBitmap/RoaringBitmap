@@ -266,11 +266,10 @@ public class BitSliceIndexBase {
     // horizontal_or the performance is better
     // return BufferFastAggregation.or(orInputs.toArray(new ImmutableRoaringBitmap[0]))
 
-    if (null == foundSet) {
-      return result;
-    } else {
-      return ImmutableRoaringBitmap.and(result, foundSet);
-    }
+    // Slice bits can outlive a column removed from the existence bitmap.
+    ImmutableRoaringBitmap existing =
+        foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    return ImmutableRoaringBitmap.and(result, existing);
   }
 
   // ------------------------------------------------------------------------------------------------------------
