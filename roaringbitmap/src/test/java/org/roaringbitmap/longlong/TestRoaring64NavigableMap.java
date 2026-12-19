@@ -3687,6 +3687,48 @@ public class TestRoaring64NavigableMap {
     }
   }
 
+  // Legacy is still the default. An empty high must not stay in the tree:
+  // addLong would fill it without counting it, and one import would adopt.
+  @Test
+  public void legacyEmptyBucketDoesNotAdoptOnTheNextImport() throws IOException {
+    RoaringBitmap value = new RoaringBitmap();
+    value.add(5);
+    ByteArrayOutputStream raw = new ByteArrayOutputStream();
+    DataOutputStream out = new DataOutputStream(raw);
+    out.writeBoolean(false);
+    out.writeInt(2);
+    out.writeInt(0);
+    new RoaringBitmap().serialize(out);
+    out.writeInt(1);
+    value.serialize(out);
+    out.flush();
+
+    int previous = Roaring64NavigableMap.SERIALIZATION_MODE;
+    Roaring64NavigableMap.SERIALIZATION_MODE = Roaring64NavigableMap.SERIALIZATION_MODE_LEGACY;
+    try {
+      Roaring64NavigableMap map = new Roaring64NavigableMap();
+      map.deserialize(new DataInputStream(new ByteArrayInputStream(raw.toByteArray())));
+      assertFalse(map.getHighToBitmap().containsKey(0));
+      assertTrue(map.contains((1L << 32) | 5L));
+
+      map.addLong(0L);
+      Roaring64NavigableMap mutable =
+          new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+      mutable.addLong(2L << 32);
+      map.or(mutable);
+      long added = 3L << 32;
+      map.addLong(added);
+
+      assertEquals(RoaringBitmap.class, map.getHighToBitmap().get(0).getClass());
+      assertEquals(RoaringBitmap.class, map.getHighToBitmap().get(3).getClass());
+      Roaring64NavigableMap probe = new Roaring64NavigableMap();
+      probe.addLong(added);
+      assertEquals(1L, Roaring64NavigableMap.andCardinality(map, probe));
+    } finally {
+      Roaring64NavigableMap.SERIALIZATION_MODE = previous;
+    }
+  }
+
   @Test
   public void sizeInBytesCountsRemovedBitmapClasses() {
     Roaring64NavigableMap map = new Roaring64NavigableMap();

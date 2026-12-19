@@ -2206,8 +2206,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
       }
 
-      highToBitmap.put(high, provider);
+      // An empty bucket holds no value. Leaving it uncounted lets one later
+      // import adopt the supplier: addLong fills it without pushBitmapForHigh.
       if (provider.getLongCardinality() > 0) {
+        highToBitmap.put(high, provider);
         nonEmptyHighs++;
       }
     }
