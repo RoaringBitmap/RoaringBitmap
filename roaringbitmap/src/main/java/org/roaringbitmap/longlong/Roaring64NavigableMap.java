@@ -100,8 +100,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // Buckets whose class is not the one supplier.newEmpty() returns.
   private transient int bucketsOfOtherClass;
 
-  // Highs removed while the map still holds the other bitmap class. The next bucket
-  // at that high has to use the class that was imported, or andCardinality throws.
+  // Highs that must be recreated with a class other than the current supplier.
+  // An imported high is stored while it is the other class. A high of the current
+  // supplier is stored once an import exists, so a later adopt() does not rebuild it
+  // as that import. andCardinality throws if the class is wrong.
   private transient Map<Integer, Class<? extends BitmapDataProvider>> removedBitmapClass;
 
   private transient Class<? extends BitmapDataProvider> suppliedBitmapClass;
@@ -335,14 +337,14 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       bucketsOfOtherClass--;
     }
     forgetBucket();
-    // The remaining buckets are the other class, so later adds use it. The high
-    // just removed has to come back as its own class, which adopt() would forget.
+    // A removed high of the current supplier has to survive the switch to the
+    // imported class. adopt() drops every class the new supplier produces.
+    if (!otherClass && bitmap != null && bucketsOfOtherClass > 0) {
+      rememberRemovedClass(high, bitmap.getClass());
+    }
+    // The remaining buckets are the other class, so later adds use it.
     if (nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs && bucketsOfOtherClass > 0) {
-      Class<? extends BitmapDataProvider> removedClass = bitmap == null ? null : bitmap.getClass();
       adoptFromRemaining();
-      if (removedClass != null && !produces(removedClass)) {
-        rememberRemovedClass(high, removedClass);
-      }
       return;
     }
     if (!otherClass) {
@@ -386,7 +388,13 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     suppliedBitmapClass = bitmapClass;
     suppliedBitmapClassKnown = true;
     bucketsOfOtherClass = 0;
-    removedBitmapClass = null;
+    // Keep highs this supplier does not build. Those are the class it just replaced.
+    if (removedBitmapClass != null) {
+      removedBitmapClass.values().removeIf(bitmapClass::equals);
+      if (removedBitmapClass.isEmpty()) {
+        removedBitmapClass = null;
+      }
+    }
   }
 
   private boolean produces(Class<? extends BitmapDataProvider> bitmapClass) {
@@ -1477,9 +1485,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return x1.getLongCardinality();
     }
 
-    // Same iteration order: merge. A long run of misses switches to probing the
-    // smaller map, so a wide gap is not scanned. Mixed signs merge each sign on
-    // its own when the maps are a similar size.
+    // Same iteration order: merge. A long run of misses skips ahead in the larger
+    // map and the merge resumes, so a wide gap is not scanned. Mixed signs merge
+    // each sign on its own when the maps are a similar size.
     int size1 = x1.highToBitmap.size();
     int size2 = x2.highToBitmap.size();
     int small = Math.min(size1, size2);
@@ -1536,9 +1544,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     return sign != 0 && sign == uniformHighSign(x2.highToBitmap);
   }
 
-  // After this many consecutive misses, the remaining keys are far enough apart that
-  // a tree search beats walking the gap. A matching prefix resets the run.
-  private static final int AND_CARDINALITY_PROBE_RUN = 64;
+  // After this many consecutive misses, skip the gap in the larger map and resume
+  // the merge. A matching key resets the run, so a later gap can skip again.
+  private static final int AND_CARDINALITY_SEEK_RUN = 64;
 
   private static long andCardinalityHybrid(Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
     Iterator<Entry<Integer, BitmapDataProvider>> it1 = x1.highToBitmap.entrySet().iterator();
@@ -1559,26 +1567,31 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         run = 0;
         behind = 0;
       } else if (cmp < 0) {
-        // x1 is behind. Probing would walk the rest of x2, so do it only when
-        // that rest is not the larger map. A smaller map that sorts first is
-        // skipped until it catches up, and the scan ends when it does.
+        // x1 is behind. Skip ahead in it only when it is the larger map: skipping
+        // the smaller map would drop keys that can still match.
         if (behind != 1) {
           behind = 1;
           run = 0;
         }
-        if (size2 <= size1 && ++run >= AND_CARDINALITY_PROBE_RUN) {
-          return cardinality + andCardinalityProbe(e2, it2, x1.highToBitmap);
+        if (size2 <= size1 && ++run >= AND_CARDINALITY_SEEK_RUN) {
+          it1 = iteratorAt(x1.highToBitmap, e2.getKey());
+          e1 = it1.hasNext() ? it1.next() : null;
+          run = 0;
+        } else {
+          e1 = it1.hasNext() ? it1.next() : null;
         }
-        e1 = it1.hasNext() ? it1.next() : null;
       } else {
         if (behind != 2) {
           behind = 2;
           run = 0;
         }
-        if (size1 <= size2 && ++run >= AND_CARDINALITY_PROBE_RUN) {
-          return cardinality + andCardinalityProbe(e1, it1, x2.highToBitmap);
+        if (size1 <= size2 && ++run >= AND_CARDINALITY_SEEK_RUN) {
+          it2 = iteratorAt(x2.highToBitmap, e1.getKey());
+          e2 = it2.hasNext() ? it2.next() : null;
+          run = 0;
+        } else {
+          e2 = it2.hasNext() ? it2.next() : null;
         }
-        e2 = it2.hasNext() ? it2.next() : null;
       }
     }
     return cardinality;
@@ -1613,20 +1626,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     return cardinality;
   }
 
-  private static long andCardinalityProbe(
-      Entry<Integer, BitmapDataProvider> current,
-      Iterator<Entry<Integer, BitmapDataProvider>> rest,
-      NavigableMap<Integer, BitmapDataProvider> into) {
-    long cardinality = 0;
-    Entry<Integer, BitmapDataProvider> entry = current;
-    while (entry != null) {
-      BitmapDataProvider found = into.get(entry.getKey());
-      if (found != null) {
-        cardinality += andCardinalityAt(entry.getValue(), found);
-      }
-      entry = rest.hasNext() ? rest.next() : null;
-    }
-    return cardinality;
+  private static Iterator<Entry<Integer, BitmapDataProvider>> iteratorAt(
+      NavigableMap<Integer, BitmapDataProvider> highs, Integer key) {
+    return highs.tailMap(key, true).entrySet().iterator();
   }
 
   private static long andCardinalitySameOrder(
@@ -1935,6 +1937,17 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     // The cache impacts the size in heap
     size += 8L * sortedCumulatedCardinality.length;
     size += 4L * sortedHighs.length;
+
+    // Removed highs keep a HashMap entry and a boxed key. The Class value is shared.
+    // The table starts at 16 slots and doubles past load factor 0.75.
+    if (removedBitmapClass != null) {
+      int removed = removedBitmapClass.size();
+      int capacity = 16;
+      while (capacity < Integer.MAX_VALUE / 2 && removed > (capacity * 3) / 4) {
+        capacity <<= 1;
+      }
+      size += 48L + 16L + 4L * capacity + 48L * removed;
+    }
 
     return size;
   }

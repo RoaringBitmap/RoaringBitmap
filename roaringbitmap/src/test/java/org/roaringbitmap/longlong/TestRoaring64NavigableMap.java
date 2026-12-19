@@ -3498,6 +3498,66 @@ public class TestRoaring64NavigableMap {
     assertTrue(map.contains(imported));
   }
 
+  // Removing an earlier native high, then the last one, adopts the imported class.
+  // The earlier high has to come back as the class it had, and a new high uses the import.
+  @Test
+  public void earlierNativeHighKeepsItsClassAfterTheSupplierIsAdopted() {
+    BitmapDataProviderSupplier[] suppliers = {
+      new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
+    };
+    for (BitmapDataProviderSupplier supplier : suppliers) {
+      BitmapDataProviderSupplier other =
+          supplier instanceof RoaringBitmapSupplier
+              ? new MutableRoaringBitmapSupplier()
+              : new RoaringBitmapSupplier();
+      Roaring64NavigableMap map = new Roaring64NavigableMap(supplier);
+      long earlier = 0L;
+      long lastNative = 1L << 32;
+      map.addLong(earlier);
+      map.addLong(lastNative);
+      Roaring64NavigableMap imported = new Roaring64NavigableMap(other);
+      long importedValue = 2L << 32;
+      imported.addLong(importedValue);
+      map.or(imported);
+
+      map.removeLong(earlier);
+      map.removeLong(lastNative);
+      map.addLong(earlier);
+
+      Roaring64NavigableMap probe = new Roaring64NavigableMap(supplier);
+      probe.addLong(earlier);
+      assertEquals(1L, Roaring64NavigableMap.andCardinality(map, probe));
+      assertEquals(1L, Roaring64NavigableMap.andCardinality(map, imported));
+
+      long added = 3L << 32;
+      map.addLong(added);
+      Class<? extends BitmapDataProvider> importedClass =
+          imported.getHighToBitmap().get(2).getClass();
+      Class<? extends BitmapDataProvider> nativeClass = probe.getHighToBitmap().get(0).getClass();
+      assertEquals(nativeClass, map.getHighToBitmap().get(0).getClass());
+      assertEquals(importedClass, map.getHighToBitmap().get(2).getClass());
+      assertEquals(importedClass, map.getHighToBitmap().get(3).getClass());
+    }
+  }
+
+  @Test
+  public void sizeInBytesCountsRemovedBitmapClasses() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(0L);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    mutable.addLong(1L << 32);
+    mutable.addLong(2L << 32);
+    map.or(mutable);
+    map.removeLong(1L << 32);
+    map.removeLong(2L << 32);
+
+    Roaring64NavigableMap liveOnly = new Roaring64NavigableMap();
+    liveOnly.addLong(0L);
+    // Two remembered highs: header, a 16-slot table, and 48 bytes per high.
+    long remembered = 48L + 16L + 4L * 16 + 48L * 2;
+    assertEquals(liveOnly.getLongSizeInBytes() + remembered, map.getLongSizeInBytes());
+  }
+
   @Test
   public void andCardinalitySkipsALongPrefixOfTheSmallerMap() {
     Roaring64NavigableMap small = new Roaring64NavigableMap();
@@ -3514,6 +3574,41 @@ public class TestRoaring64NavigableMap {
     large.addLong(match | 8L);
     assertEquals(1L, Roaring64NavigableMap.andCardinality(small, large));
     assertEquals(1L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void andCardinalityResumesAfterAShortGap() {
+    Roaring64NavigableMap small = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    for (int high = 64; high < 74; high++) {
+      small.addLong(((long) high) << 32 | 1L);
+    }
+    for (int high = 400; high < 410; high++) {
+      small.addLong(((long) high) << 32 | 1L);
+    }
+    for (int high = 0; high < 1500; high++) {
+      large.addLong(((long) high) << 32 | 1L);
+    }
+    assertEquals(20L, Roaring64NavigableMap.andCardinality(small, large));
+    assertEquals(20L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void andCardinalitySkipsWideGapsInTheLargerMap() {
+    Roaring64NavigableMap small = new Roaring64NavigableMap();
+    Roaring64NavigableMap large = new Roaring64NavigableMap();
+    int[] highs = {0, 200, 500, 900};
+    for (int high : highs) {
+      small.addLong(((long) high) << 32 | 3L);
+    }
+    for (int high = 0; high < 1000; high++) {
+      large.addLong(((long) high) << 32 | 1L);
+      if (high == 0 || high == 200 || high == 500 || high == 900) {
+        large.addLong(((long) high) << 32 | 3L);
+      }
+    }
+    assertEquals(4L, Roaring64NavigableMap.andCardinality(small, large));
+    assertEquals(4L, Roaring64NavigableMap.andCardinality(large, small));
   }
 
   @Test
