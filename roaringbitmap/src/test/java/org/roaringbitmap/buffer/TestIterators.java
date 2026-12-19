@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.roaringbitmap.CharIterator;
 import org.roaringbitmap.IntIterator;
+import org.roaringbitmap.PeekableCharIterator;
 import org.roaringbitmap.PeekableIntIterator;
 
 import com.google.common.collect.ImmutableList;
@@ -115,6 +116,32 @@ public class TestIterators {
 
     assertEquals(asList(bits.getCharIterator()), ImmutableList.of(0, 127));
     assertEquals(asList(bits.getReverseCharIterator()), ImmutableList.of(127, 0));
+  }
+
+  // A seek inside the current word must not reload bits next() already cleared.
+  @Test
+  public void reverseBitmapSeekDoesNotRestoreConsumedBits() {
+    MappeableBitmapContainer container = new MappeableBitmapContainer();
+    container.add((char) 10);
+    container.add((char) 65);
+    container.add((char) 70);
+    container.add((char) 80);
+
+    PeekableCharIterator it = container.getReverseCharIterator();
+    assertEquals(80, it.next());
+    it.advanceIfNeeded((char) 90);
+    assertEquals(70, it.peekNext());
+    it.advanceIfNeeded((char) 70);
+    assertEquals(70, it.next());
+    it.advanceIfNeeded((char) 80);
+    assertEquals(65, it.peekNext());
+    it.advanceIfNeeded((char) 10);
+    assertEquals(10, it.next());
+    assertFalse(it.hasNext());
+
+    PeekableCharIterator fresh = container.getReverseCharIterator();
+    fresh.advanceIfNeeded((char) 70);
+    assertEquals(70, fresh.peekNext());
   }
 
   @Test

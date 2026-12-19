@@ -2371,15 +2371,15 @@ final class ReverseMappeableBitmapContainerCharIterator implements PeekableCharI
     if (maxval < (x + 1) * 64) {
       if (maxval < x * 64) {
         x = maxval / 64;
+        w = parent.bitmap.get(x);
       }
-      long currentWord = parent.bitmap.get(x);
-      currentWord &= ~0L >>> (63 - (maxval & 63));
-      while (currentWord == 0 && x > 0) {
+      // Mask the current word. Reloading it would restore bits next() already cleared.
+      w &= ~0L >>> (63 - (maxval & 63));
+      while (w == 0 && x > 0) {
         x--;
-        currentWord = parent.bitmap.get(x);
+        w = parent.bitmap.get(x);
       }
-      w = currentWord;
-      if (currentWord == 0) {
+      if (w == 0) {
         // no value at or below maxval in this container
         x = -1;
       }
