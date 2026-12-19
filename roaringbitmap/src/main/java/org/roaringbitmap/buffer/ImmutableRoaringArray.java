@@ -9,13 +9,10 @@ import org.roaringbitmap.InvalidRoaringFormat;
 
 import java.io.DataOutput;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
 import java.nio.LongBuffer;
-import java.nio.channels.Channels;
-import java.nio.channels.WritableByteChannel;
 import java.util.NoSuchElementException;
 
 /**
@@ -503,10 +500,14 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
     if (buffer.hasArray()) {
       out.write(buffer.array(), buffer.arrayOffset(), buffer.limit());
     } else {
+      // Copy through DataOutput. A channel would close the caller.
       ByteBuffer tmp = buffer.duplicate();
       tmp.position(0);
-      try (WritableByteChannel channel = Channels.newChannel((OutputStream) out)) {
-        channel.write(tmp);
+      byte[] chunk = new byte[Math.min(8192, tmp.remaining())];
+      while (tmp.hasRemaining()) {
+        int length = Math.min(chunk.length, tmp.remaining());
+        tmp.get(chunk, 0, length);
+        out.write(chunk, 0, length);
       }
     }
   }
