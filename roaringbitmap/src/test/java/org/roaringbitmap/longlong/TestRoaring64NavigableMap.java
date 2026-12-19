@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.longlong.TestRoaring64Bitmap.getSourceForAllKindsOfNodeTypes;
@@ -2273,6 +2274,59 @@ public class TestRoaring64NavigableMap {
     assertEquals(3L, dest.getLongCardinality());
   }
 
+  @Test
+  public void flipReusesTheEmptiedBucket() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(7L);
+    BitmapDataProvider bucket = map.getHighToBitmap().get(0);
+    map.flip(7L);
+    assertTrue(map.isEmpty());
+    map.flip(7L);
+
+    assertSame(bucket, map.getHighToBitmap().get(0));
+    assertTrue(map.contains(7L));
+    assertEquals(1L, map.getLongCardinality());
+  }
+
+  @Test
+  public void onlyTheLastEmptiedBucketIsReused() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(1L);
+    map.addLong(1L << 32);
+    BitmapDataProvider first = map.getHighToBitmap().get(0);
+    BitmapDataProvider second = map.getHighToBitmap().get(1);
+    map.removeLong(1L);
+    map.removeLong(1L << 32);
+    map.addLong(1L);
+
+    assertSame(second, map.getHighToBitmap().get(0));
+    assertNotSame(first, map.getHighToBitmap().get(0));
+    assertEquals(1L, map.getLongCardinality());
+  }
+
+  @Test
+  public void parkedBucketIsNotUsedForADifferentClass() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(1L);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long imported = 1L << 32;
+    mutable.addLong(imported);
+    map.or(mutable);
+    BitmapDataProvider importedBucket = map.getHighToBitmap().get(1);
+    map.removeLong(imported);
+    map.addLong(2L << 32);
+
+    assertTrue(map.getHighToBitmap().get(2) instanceof RoaringBitmap);
+    map.addLong(imported);
+    assertSame(importedBucket, map.getHighToBitmap().get(1));
+    assertTrue(map.contains(imported));
+
+    map.clear();
+    map.addLong(imported);
+    assertNotSame(importedBucket, map.getHighToBitmap().get(1));
+    assertTrue(map.getHighToBitmap().get(1) instanceof RoaringBitmap);
+  }
+
   private static void assertSameAsFreshMap(
       BitmapDataProviderSupplier supplier, Roaring64NavigableMap actual, long... values) {
     Roaring64NavigableMap fresh = new Roaring64NavigableMap(supplier);
@@ -3555,7 +3609,13 @@ public class TestRoaring64NavigableMap {
     liveOnly.addLong(0L);
     // Two remembered highs: header, a 16-slot table, and 48 bytes per high.
     long remembered = 48L + 16L + 4L * 16 + 48L * 2;
-    assertEquals(liveOnly.getLongSizeInBytes() + remembered, map.getLongSizeInBytes());
+    // The last emptied bucket stays parked. Its bytes are the bitmap, not the tree node.
+    MutableRoaringBitmap emptied = new MutableRoaringBitmap();
+    emptied.add(0);
+    emptied.remove(0);
+    assertEquals(
+        liveOnly.getLongSizeInBytes() + remembered + emptied.getLongSizeInBytes(),
+        map.getLongSizeInBytes());
   }
 
   @Test
