@@ -398,6 +398,34 @@ public final class FastAggregation {
     return answer;
   }
 
+  // A bitmap container is 1024 words. Spare words are not part of it.
+  // Reuse the caller buffer when it is at least that long. A shorter one still needs
+  // a 1024-word workspace, one per thread.
+  private static final int BITMAP_WORDS = 1024;
+  private static final ThreadLocal<long[]> BITMAP_WORKSPACE =
+      ThreadLocal.withInitial(() -> new long[BITMAP_WORDS]);
+
+  private static long[] bitmapWorkspace(long[] buffer) {
+    if (buffer.length >= BITMAP_WORDS) {
+      return buffer;
+    }
+    return BITMAP_WORKSPACE.get();
+  }
+
+  // Fill only the container. A longer caller buffer keeps whatever follows.
+  private static void fillWorkspace(long[] words, long value) {
+    Arrays.fill(words, 0, Math.min(words.length, BITMAP_WORDS), value);
+  }
+
+  // clone() keeps a long workspace intact. The container is its first 1024 words.
+  private static Container detachBitmap(BitmapContainer container) {
+    if (container.bitmap.length <= BITMAP_WORDS) {
+      return container.clone();
+    }
+    return new BitmapContainer(
+        Arrays.copyOf(container.bitmap, BITMAP_WORDS), container.getCardinality());
+  }
+
   /**
    * Computes the intersection by first intersecting the keys, avoids
    * materialising containers.
@@ -426,11 +454,12 @@ public final class FastAggregation {
     }
 
     RoaringArray array = new RoaringArray(keys, new Container[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       Container[] slice = containers[i];
-      Arrays.fill(words, -1L);
-      Container tmp = new BitmapContainer(words, -1);
+      fillWorkspace(bitmapWords, -1L);
+      Container tmp = new BitmapContainer(bitmapWords, -1);
       for (Container container : slice) {
         // We only assign to 'tmp' when 'tmp != tmp.iand(container)'
         // as a garbage-collection optimization: we want to avoid
@@ -445,7 +474,9 @@ public final class FastAggregation {
       }
       tmp = tmp.repairAfterLazy();
       if (!tmp.isEmpty()) {
-        array.append(keys[i], tmp instanceof BitmapContainer ? tmp.clone() : tmp);
+        array.append(
+            keys[i],
+            tmp instanceof BitmapContainer ? detachBitmap((BitmapContainer) tmp) : tmp);
       }
     }
     return new RoaringBitmap(array);
@@ -541,11 +572,12 @@ public final class FastAggregation {
     int numContainers = keys.length;
 
     RoaringArray array = new RoaringArray(keys, new Container[numContainers], 0);
+    long[] bitmapWords = bitmapWorkspace(words);
     outer:
     for (int i = 0; i < numContainers; ++i) {
       char MatchingKey = keys[i];
-      Arrays.fill(words, -1L);
-      Container tmp = new BitmapContainer(words, -1);
+      fillWorkspace(bitmapWords, -1L);
+      Container tmp = new BitmapContainer(bitmapWords, -1);
       for (RoaringBitmap bitmap : bitmaps) {
         int idx = bitmap.highLowContainer.getIndex(MatchingKey);
         Container container = bitmap.highLowContainer.getContainerAtIndex(idx);
@@ -562,7 +594,9 @@ public final class FastAggregation {
       }
       tmp = tmp.repairAfterLazy();
       if (!tmp.isEmpty()) {
-        array.append(keys[i], tmp instanceof BitmapContainer ? tmp.clone() : tmp);
+        array.append(
+            keys[i],
+            tmp instanceof BitmapContainer ? detachBitmap((BitmapContainer) tmp) : tmp);
       }
     }
     return new RoaringBitmap(array);

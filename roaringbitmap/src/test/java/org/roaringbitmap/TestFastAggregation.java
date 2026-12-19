@@ -87,6 +87,75 @@ public class TestFastAggregation {
     assertFalse(bResult.contains(3));
   }
 
+  // Words past the container must not become part of the intersection.
+  @Test
+  public void workShyAndIgnoresSpareBufferWords() {
+    RoaringBitmap left = new RoaringBitmap();
+    RoaringBitmap right = new RoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      left.add(i);
+      right.add(i);
+    }
+    long[] buffer = new long[1025];
+    buffer[1024] = -1L;
+    RoaringBitmap result = FastAggregation.workShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = FastAggregation.workAndMemoryShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    // More than 4096 values stay in a bitmap container. The spare word is not a bit.
+    RoaringBitmap denseLeft = new RoaringBitmap();
+    RoaringBitmap denseRight = new RoaringBitmap();
+    denseLeft.add(0L, 6000L);
+    denseRight.add(0L, 6000L);
+    buffer[1024] = -1L;
+    assertEquals(denseLeft, FastAggregation.workShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(denseLeft, FastAggregation.workAndMemoryShyAnd(buffer, denseLeft, denseRight));
+  }
+
+  // One workspace is refilled for every shared key, including a buffer that is not 1024 words.
+  @Test
+  public void workShyAndReusesWorkspaceAcrossKeys() {
+    RoaringBitmap[] bitmaps = new RoaringBitmap[4];
+    for (int i = 0; i < bitmaps.length; i++) {
+      bitmaps[i] = new RoaringBitmap();
+      bitmaps[i].add(0L, 4096L);
+    }
+    for (int key = 1; key < 32; key++) {
+      int value = key << 16;
+      for (RoaringBitmap bitmap : bitmaps) {
+        bitmap.add(value);
+      }
+    }
+    RoaringBitmap expected = FastAggregation.naive_and(bitmaps);
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1024], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1024], bitmaps));
+  }
+
+  // A longer buffer is the caller's key bitmap. The next call must not keep the previous
+  // intersection.
+  @Test
+  public void workShyAndOversizedBufferCanBeReused() {
+    RoaringBitmap[] first = new RoaringBitmap[4];
+    RoaringBitmap[] second = new RoaringBitmap[4];
+    for (int i = 0; i < 4; i++) {
+      first[i] = new RoaringBitmap();
+      second[i] = new RoaringBitmap();
+      first[i].add(0L, 4096L);
+      second[i].add(100L, 200L);
+    }
+    long[] buffer = new long[1025];
+    assertEquals(FastAggregation.naive_and(first), FastAggregation.workShyAnd(buffer, first));
+    Arrays.fill(buffer, 0L);
+    assertEquals(FastAggregation.naive_and(second), FastAggregation.workShyAnd(buffer, second));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        FastAggregation.naive_and(first), FastAggregation.workAndMemoryShyAnd(buffer, first));
+  }
+
   @Test
   public void testAndWithIterator() {
     final RoaringBitmap b1 = RoaringBitmap.bitmapOf(1, 2);

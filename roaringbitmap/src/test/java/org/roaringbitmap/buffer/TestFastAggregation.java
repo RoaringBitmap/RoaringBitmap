@@ -16,6 +16,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -56,6 +58,116 @@ public class TestFastAggregation {
     MutableRoaringBitmap data4 = MutableRoaringBitmap.bitmapOf(array4);
     assertEquals(data3, BufferFastAggregation.naive_and(data1, data2));
     assertEquals(new MutableRoaringBitmap(), BufferFastAggregation.naive_and(data4));
+  }
+
+  // Words past the container must not become part of the intersection.
+  @Test
+  public void workShyAndIgnoresSpareBufferWords() {
+    MutableRoaringBitmap left = new MutableRoaringBitmap();
+    MutableRoaringBitmap right = new MutableRoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      left.add(i);
+      right.add(i);
+    }
+    long[] buffer = new long[1025];
+    buffer[1024] = -1L;
+    MutableRoaringBitmap result = BufferFastAggregation.workShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = BufferFastAggregation.workAndMemoryShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = BufferFastAggregation.workShyAnd(buffer, Arrays.asList(left, right).iterator());
+    assertEquals(left, result);
+
+    // More than 4096 values stay in a bitmap container. The spare word is not a bit.
+    MutableRoaringBitmap denseLeft = new MutableRoaringBitmap();
+    MutableRoaringBitmap denseRight = new MutableRoaringBitmap();
+    denseLeft.add(0L, 6000L);
+    denseRight.add(0L, 6000L);
+    buffer[1024] = -1L;
+    assertEquals(denseLeft, BufferFastAggregation.workShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(
+        denseLeft, BufferFastAggregation.workAndMemoryShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(
+        denseLeft,
+        BufferFastAggregation.workShyAnd(
+            buffer, Arrays.asList(denseLeft, denseRight).iterator()));
+  }
+
+  // One workspace is refilled for every shared key, including a buffer that is not 1024 words.
+  @Test
+  public void workShyAndReusesWorkspaceAcrossKeys() {
+    MutableRoaringBitmap[] bitmaps = new MutableRoaringBitmap[4];
+    for (int i = 0; i < bitmaps.length; i++) {
+      bitmaps[i] = new MutableRoaringBitmap();
+      bitmaps[i].add(0L, 4096L);
+    }
+    for (int key = 1; key < 32; key++) {
+      int value = key << 16;
+      for (MutableRoaringBitmap bitmap : bitmaps) {
+        bitmap.add(value);
+      }
+    }
+    MutableRoaringBitmap expected = BufferFastAggregation.naive_and(bitmaps);
+    assertEquals(expected, BufferFastAggregation.workShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, BufferFastAggregation.workAndMemoryShyAnd(new long[1025], bitmaps));
+    assertEquals(
+        expected,
+        BufferFastAggregation.workShyAnd(new long[1025], Arrays.asList(bitmaps).iterator()));
+    assertEquals(expected, BufferFastAggregation.workShyAnd(new long[1024], bitmaps));
+    assertEquals(expected, BufferFastAggregation.workAndMemoryShyAnd(new long[1024], bitmaps));
+  }
+
+  // A longer buffer is the caller's key bitmap. The next call must not keep the previous
+  // intersection.
+  @Test
+  public void workShyAndOversizedBufferCanBeReused() {
+    MutableRoaringBitmap[] first = new MutableRoaringBitmap[4];
+    MutableRoaringBitmap[] second = new MutableRoaringBitmap[4];
+    for (int i = 0; i < 4; i++) {
+      first[i] = new MutableRoaringBitmap();
+      second[i] = new MutableRoaringBitmap();
+      first[i].add(0L, 4096L);
+      second[i].add(100L, 200L);
+    }
+    long[] buffer = new long[1025];
+    assertEquals(
+        BufferFastAggregation.naive_and(first), BufferFastAggregation.workShyAnd(buffer, first));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        BufferFastAggregation.naive_and(second), BufferFastAggregation.workShyAnd(buffer, second));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        BufferFastAggregation.naive_and(first),
+        BufferFastAggregation.workAndMemoryShyAnd(buffer, first));
+  }
+
+  @Test
+  public void intersectArrayIntoBitmapHonorsTheBufferLimit() {
+    long[] raw = new long[32768];
+    Arrays.fill(raw, -1L);
+    LongBuffer view = LongBuffer.wrap(raw, 0, 1024);
+    CharBuffer values = CharBuffer.wrap(new char[] {0, 65, 1000});
+    assertEquals(3, BufferUtil.intersectArrayIntoBitmap(view, values, 3));
+    assertEquals(-1L, raw[1024]);
+    assertEquals(-1L, raw[raw.length - 1]);
+    MutableRoaringBitmap left = new MutableRoaringBitmap();
+    MutableRoaringBitmap right = new MutableRoaringBitmap();
+    for (int key = 0; key < 128; key++) {
+      int value = key << 16;
+      left.add(value);
+      left.add(value + 1);
+      right.add(value);
+    }
+    long[] buffer = new long[32768];
+    assertEquals(
+        BufferFastAggregation.naive_and(left, right),
+        BufferFastAggregation.workShyAnd(buffer, left, right));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        BufferFastAggregation.naive_and(left, right),
+        BufferFastAggregation.workAndMemoryShyAnd(buffer, left, right));
   }
 
   @Test

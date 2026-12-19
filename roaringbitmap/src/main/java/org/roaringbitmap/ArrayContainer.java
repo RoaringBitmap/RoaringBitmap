@@ -864,7 +864,12 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   void loadData(final BitmapContainer bitmapContainer) {
     this.cardinality = bitmapContainer.cardinality;
-    Util.fillArray(bitmapContainer.bitmap, content);
+    int words = bitmapContainer.bitmap.length;
+    int max = BitmapContainer.MAX_CAPACITY / 64;
+    if (words > max) {
+      words = max;
+    }
+    Util.fillArray(bitmapContainer.bitmap, content, words);
   }
 
   // for use in inot range known to be nonempty

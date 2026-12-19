@@ -383,8 +383,10 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     this.cardinality = 0;
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
       long[] b = this.bitmap.array();
-      for (int k = 0; k < b.length; k++) {
-        this.cardinality += Long.bitCount(b[k]);
+      int offset = this.bitmap.arrayOffset();
+      int n = this.bitmap.limit();
+      for (int k = 0; k < n; k++) {
+        this.cardinality += Long.bitCount(b[offset + k]);
       }
     } else {
       int m = this.bitmap.limit();
@@ -470,7 +472,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int pos = 0;
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
       long[] b = bitmap.array();
-      BitSetUtil.arrayContainerBufferOf(0, b.length, array, b);
+      BitSetUtil.arrayContainerBufferOf(bitmap.arrayOffset(), bitmap.limit(), array, b);
     } else {
       int len = this.bitmap.limit();
       int base = 0;

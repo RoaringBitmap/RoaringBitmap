@@ -1301,7 +1301,14 @@ public final class Util {
     if (numContainers == 0) {
       return new char[0];
     }
-    return BitSetUtil.arrayContainerBufferOf(0, words.length, numContainers, words);
+    // Keys are 16-bit. Words past a container are not keys, even if the caller
+    // buffer is longer.
+    int keyWords = words.length;
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
+    if (keyWords > maxWords) {
+      keyWords = maxWords;
+    }
+    return BitSetUtil.arrayContainerBufferOf(0, keyWords, numContainers, words);
   }
 
   /**
@@ -1316,9 +1323,21 @@ public final class Util {
    * @param array container (should be sufficiently large)
    */
   public static void fillArray(long[] bitmap, final char[] array) {
+    fillArray(bitmap, array, bitmap.length);
+  }
+
+  /**
+   * Fill the array with set bits from the first {@code words} of {@code bitmap}.
+   *
+   * @param bitmap source bitmap
+   * @param array container (should be sufficiently large)
+   * @param words how many words to read. Words past a container are not bits.
+   */
+  public static void fillArray(long[] bitmap, final char[] array, int words) {
     int pos = 0;
     int base = 0;
-    for (int k = 0; k < bitmap.length; ++k) {
+    int n = words < bitmap.length ? words : bitmap.length;
+    for (int k = 0; k < n; ++k) {
       long bitset = bitmap[k];
       while (bitset != 0) {
         array[pos++] = (char) (base + numberOfTrailingZeros(bitset));

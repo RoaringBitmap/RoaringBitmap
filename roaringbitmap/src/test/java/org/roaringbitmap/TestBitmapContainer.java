@@ -1697,4 +1697,38 @@ public class TestBitmapContainer {
       }
     }
   }
+
+  @Test
+  public void cloneOfAnOversizedBitmapKeepsItsLength() {
+    long[] bits = new long[1025];
+    Arrays.fill(bits, 0, 80, -1L);
+    BitmapContainer original = new BitmapContainer(bits, 80 * 64);
+    BitmapContainer cloned = original.clone();
+    assertEquals(original.bitmap.length, cloned.bitmap.length);
+    assertEquals(original, cloned);
+    assertEquals(0, original.andNot(original.clone()).getCardinality());
+    assertEquals(0, original.clone().iandNot(original).getCardinality());
+  }
+
+  @Test
+  public void iandDropsBitsPastAShorterBitmap() {
+    long[] leftBits = new long[1024];
+    Arrays.fill(leftBits, -1L);
+    long[] rightBits = new long[65];
+    Arrays.fill(rightBits, -1L);
+    BitmapContainer right = new BitmapContainer(rightBits, 65 * 64);
+    BitmapContainer left = new BitmapContainer(leftBits.clone(), 1024 * 64);
+    Container result = left.iand(right);
+    assertEquals(65 * 64, result.getCardinality());
+    assertEquals(Boolean.TRUE, result.validate());
+    assertTrue(result.contains((char) 0));
+    assertTrue(result.contains((char) (65 * 64 - 1)));
+    assertFalse(result.contains((char) (65 * 64)));
+
+    BitmapContainer lazy = new BitmapContainer(leftBits.clone(), -1);
+    Container repaired = lazy.iand(right).repairAfterLazy();
+    assertEquals(65 * 64, repaired.getCardinality());
+    assertEquals(Boolean.TRUE, repaired.validate());
+    assertFalse(repaired.contains((char) (65 * 64)));
+  }
 }
