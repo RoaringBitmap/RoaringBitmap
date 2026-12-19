@@ -3,6 +3,7 @@ package org.roaringbitmap.longlong;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import org.roaringbitmap.Container;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.art.Art;
 import org.roaringbitmap.art.BranchNode;
 import org.roaringbitmap.art.ContainerIterator;
@@ -15,7 +16,6 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.NoSuchElementException;
 
 public class HighLowContainer {
@@ -266,13 +266,18 @@ public class HighLowContainer {
   public void deserialize(ByteBuffer buffer) throws IOException {
     ByteBuffer byteBuffer =
         buffer.order() == LITTLE_ENDIAN ? buffer : buffer.slice().order(LITTLE_ENDIAN);
-    clear();
     byte emptyTag = byteBuffer.get();
     if (emptyTag == EMPTY_TAG) {
+      clear();
       return;
     }
-    art.deserializeArt(byteBuffer);
-    containers.deserialize(byteBuffer);
+    // Install both together. A failure leaves this container unchanged.
+    Art newArt = new Art();
+    Containers newContainers = new Containers();
+    newArt.deserializeArt(byteBuffer);
+    newContainers.deserialize(byteBuffer);
+    art = newArt;
+    containers = newContainers;
   }
 
   /**
@@ -311,13 +316,18 @@ public class HighLowContainer {
    * @throws IOException indicate the io exception happened
    */
   public void deserialize(DataInput dataInput) throws IOException {
-    clear();
     byte emptyTag = dataInput.readByte();
     if (emptyTag == EMPTY_TAG) {
+      clear();
       return;
     }
-    art.deserializeArt(dataInput);
-    containers.deserialize(dataInput);
+    // Install both together. A failure leaves this container unchanged.
+    Art newArt = new Art();
+    Containers newContainers = new Containers();
+    newArt.deserializeArt(dataInput);
+    newContainers.deserialize(dataInput);
+    art = newArt;
+    containers = newContainers;
   }
 
   /**
@@ -333,11 +343,10 @@ public class HighLowContainer {
     int hashCode = 0;
     KeyIterator keyIterator = highKeyIterator();
     while (keyIterator.hasNext()) {
-      byte[] key = keyIterator.next();
-      int result = Arrays.hashCode(key);
+      long key = LongUtils.toLong(keyIterator.next());
       long containerIdx = keyIterator.currentContainerIdx();
       Container container = containers.getContainer(containerIdx);
-      hashCode = 31 * hashCode + result + container.hashCode();
+      hashCode = 31 * hashCode + ContainerHash.hashEntry(key, container.hashCode());
     }
     return hashCode;
   }

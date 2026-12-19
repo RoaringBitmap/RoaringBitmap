@@ -26,8 +26,9 @@ public class LongConsumerRelativeRangeAdapter implements RelativeRangeConsumer {
 
   @Override
   public void acceptAllPresent(int relativeFrom, int relativeTo) {
-    for (long pos = start + relativeFrom; pos < start + relativeTo; pos++) {
-      absolutePositionConsumer.accept(pos);
+    // Compare the offsets, as the position may cross Long.MAX_VALUE.
+    for (int offset = relativeFrom; offset < relativeTo; offset++) {
+      absolutePositionConsumer.accept(start + offset);
     }
   }
 

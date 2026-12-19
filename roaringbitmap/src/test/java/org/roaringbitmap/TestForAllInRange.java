@@ -1,7 +1,10 @@
 package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.ABSENT;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.PRESENT;
 
@@ -185,5 +188,97 @@ public class TestForAllInRange {
     ValidationRangeConsumer consumer3 = ValidationRangeConsumer.validateContinuous(2, ABSENT);
     emptyLastContainerBitmap.forAllInRange(0xFFFFFFFD, 2, consumer3);
     assertEquals(2, consumer3.getNumberOfValuesConsumed());
+  }
+
+  // A full run of key 0x7FFF ends at 2^31. The callback must still visit every value.
+  @Test
+  public void runThroughMaxValueIncludesMaxValue() {
+    RoaringBitmap bitmap = new RoaringBitmap();
+    bitmap.add(0x7FFF0000L, 1L << 32);
+    assertInstanceOf(RunContainer.class, bitmap.highLowContainer.getContainerAtIndex(0));
+
+    int[] next = new int[] {0x7FFF0000};
+    bitmap.forEachInRange(
+        0x7FFF0000,
+        65536,
+        value -> {
+          assertEquals(next[0], value);
+          next[0]++;
+        });
+    assertEquals(Integer.MIN_VALUE, next[0]);
+
+    int[] count = new int[1];
+    bitmap.forEachInRange(
+        Integer.MAX_VALUE,
+        1,
+        value -> {
+          assertEquals(Integer.MAX_VALUE, value);
+          count[0]++;
+        });
+    assertEquals(1, count[0]);
+
+    int[] partial = new int[] {0x7FFFFFC0};
+    bitmap.forEachInRange(
+        0x7FFFFFC0,
+        63,
+        value -> {
+          assertEquals(partial[0], value);
+          partial[0]++;
+        });
+    assertEquals(0x7FFFFFFF, partial[0]);
+  }
+
+  // Cardinality above 4096 keeps a bitmap. The last word ends at 2^31.
+  @Test
+  public void bitmapNearMaxValueRespectsExclusiveEnd() {
+    RoaringBitmap bitmap = bitmapWithFullLastWord();
+    assertInstanceOf(BitmapContainer.class, bitmap.highLowContainer.getContainerAtIndex(0));
+    assertEquals(4097 + 64, bitmap.getCardinality());
+
+    int[] count = new int[1];
+    boolean[] sawWordStart = new boolean[1];
+    boolean[] sawLastInRange = new boolean[1];
+    boolean[] sawMax = new boolean[1];
+    bitmap.forEachInRange(
+        0,
+        Integer.MAX_VALUE,
+        value -> {
+          count[0]++;
+          if (value == 0x7FFFFFC0) {
+            sawWordStart[0] = true;
+          } else if (value == 0x7FFFFFFE) {
+            sawLastInRange[0] = true;
+          } else if (value == Integer.MAX_VALUE) {
+            sawMax[0] = true;
+          }
+        });
+    assertEquals(4097 + 63, count[0]);
+    assertTrue(sawWordStart[0]);
+    assertTrue(sawLastInRange[0]);
+    assertFalse(sawMax[0]);
+
+    int[] fullCount = new int[1];
+    int[] last = new int[1];
+    bitmap.forEachInRange(
+        0x7FFF0000,
+        65536,
+        value -> {
+          fullCount[0]++;
+          last[0] = value;
+        });
+    assertEquals(4097 + 64, fullCount[0]);
+    assertEquals(Integer.MAX_VALUE, last[0]);
+  }
+
+  private static RoaringBitmap bitmapWithFullLastWord() {
+    RoaringBitmap bitmap = new RoaringBitmap();
+    int base = 0x7FFF0000;
+    for (int i = 0; i < 4097; i++) {
+      bitmap.add(base + i * 2);
+    }
+    for (int i = 0; i < 64; i++) {
+      bitmap.add(0x7FFFFFC0 + i);
+    }
+    return bitmap;
   }
 }
