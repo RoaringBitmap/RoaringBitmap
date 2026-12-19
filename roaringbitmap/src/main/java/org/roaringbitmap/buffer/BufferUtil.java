@@ -732,6 +732,13 @@ public final class BufferUtil {
     return branchyUnsignedBinarySearch(array, position, begin, end, k);
   }
 
+  // The buffer position is not necessarily the first value.
+  private static void copyFromIndexZero(CharBuffer set, int length, char[] buffer) {
+    CharBuffer fromStart = set.duplicate();
+    fromStart.position(0);
+    fromStart.get(buffer, 0, length);
+  }
+
   protected static int unsignedDifference(
       final CharBuffer set1,
       final int length1,
@@ -741,7 +748,7 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
@@ -869,11 +876,11 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
-      set2.get(buffer, 0, length2);
+      copyFromIndexZero(set2, length2, buffer);
       return length2;
     }
     char s1 = set1.get(k1);
