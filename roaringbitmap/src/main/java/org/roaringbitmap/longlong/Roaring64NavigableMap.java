@@ -100,6 +100,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // Buckets whose class is not the one supplier.newEmpty() returns.
   private transient int bucketsOfOtherClass;
 
+  // xor removes buckets and then inserts others. Adoption waits until the mask
+  // is finished, so a later insert is not built with a supplier chosen halfway.
+  private transient boolean deferSupplierAdopt;
+
   // Highs that must be recreated with a class other than the current supplier.
   // An imported high is stored while it is the other class. A high of the current
   // supplier is stored once an import exists, so a later adopt() does not rebuild it
@@ -379,19 +383,22 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (!otherClass && bitmap != null && bucketsOfOtherClass > 0) {
       rememberRemovedClass(high, bitmap.getClass());
     }
-    // The remaining buckets are the other class, so later adds use it.
-    if (nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs && bucketsOfOtherClass > 0) {
+    // The remaining buckets are one imported class, so later adds use it.
+    // xor may still insert the previous class. That call adopts once, at the end.
+    boolean uniformForeign =
+        nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs && bucketsOfOtherClass > 0;
+    if (uniformForeign && !deferSupplierAdopt) {
       adoptFromRemaining();
       return;
     }
     if (!otherClass) {
       return;
     }
-    if (nonEmptyHighs == 0) {
+    if (nonEmptyHighs == 0 && !deferSupplierAdopt) {
       adopt(bitmap.getClass());
-    } else {
-      rememberRemovedClass(high, bitmap.getClass());
+      return;
     }
+    rememberRemovedClass(high, bitmap.getClass());
   }
 
   private void rememberRemovedClass(
@@ -416,12 +423,27 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     removedBitmapClassCapacity = 0;
   }
 
+  // Switch only when every live bucket is the same imported class. FastRank and
+  // mutable buckets are both foreign to a default map, and the earlier key is
+  // not a reason to drop the other one.
   private void adoptFromRemaining() {
+    Class<? extends BitmapDataProvider> foreign = null;
     for (BitmapDataProvider bitmap : highToBitmap.values()) {
-      if (!bitmap.isEmpty() && !produces(bitmap.getClass())) {
-        adopt(bitmap.getClass());
+      if (bitmap == null || bitmap.isEmpty()) {
+        continue;
+      }
+      Class<? extends BitmapDataProvider> bitmapClass = bitmap.getClass();
+      if (produces(bitmapClass)) {
         return;
       }
+      if (foreign == null) {
+        foreign = bitmapClass;
+      } else if (foreign != bitmapClass) {
+        return;
+      }
+    }
+    if (foreign != null) {
+      adopt(foreign);
     }
   }
 
@@ -1133,10 +1155,31 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   // Negative keys and nonnegative keys are each in the same order under both
   // comparators, so two merges cover a signed map against an unsigned map.
+  // Each input already has one sign here when the signs differ: the keys do not
+  // overlap, and the unsigned result is the nonnegative map followed by the
+  // negative map. A mixed input still needs a view per sign.
   private static void orBySign(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2, Roaring64NavigableMap result) {
+    int sign1 = uniformHighSign(x1.highToBitmap);
+    int sign2 = uniformHighSign(x2.highToBitmap);
+    if (sign1 != 0 && sign2 != 0) {
+      Roaring64NavigableMap nonnegative = sign1 > 0 ? x1 : x2;
+      Roaring64NavigableMap negative = sign1 < 0 ? x1 : x2;
+      pushClonedHighs(nonnegative, result);
+      pushClonedHighs(negative, result);
+      return;
+    }
     orMerge(highsOfSign(x1, true), highsOfSign(x2, true), x1, result);
     orMerge(highsOfSign(x1, false), highsOfSign(x2, false), x1, result);
+  }
+
+  private static void pushClonedHighs(
+      Roaring64NavigableMap source, Roaring64NavigableMap result) {
+    for (Entry<Integer, BitmapDataProvider> entry : source.highToBitmap.entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        pushClonedEntry(entry, result);
+      }
+    }
   }
 
   private static Iterator<Entry<Integer, BitmapDataProvider>> highsOfSign(
@@ -1221,10 +1264,10 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   }
 
   // Unsigned, like the no-arg constructor. Signedness of the inputs is left unchanged.
-  // Suppliers match when they are the same class, or when both maps already store
-  // that same bitmap class. newEmpty() is not called: an empty map must not spend
-  // the next bitmap of a stateful factory. Mixed classes keep the default supplier,
-  // unless only one map contributes buckets.
+  // Fixed suppliers match by class. A custom factory is matched by the bitmap class
+  // already stored: the same lambda class can capture either buffer mode. newEmpty()
+  // is not called. Mixed classes keep the default supplier, unless only one map
+  // contributes buckets.
   private static Roaring64NavigableMap resultWithSharedSupplier(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
     if (x1.supplier != null
@@ -1241,26 +1284,43 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     return new Roaring64NavigableMap();
   }
 
-  // A stored bucket shows the class the supplier already produced. An empty map has
-  // none, so the caller falls through and keeps that factory untouched.
+  // RoaringBitmapSupplier and MutableRoaringBitmapSupplier each build one class.
+  // Anything else is identified from the buckets it has already produced.
   private static boolean suppliersProduceSameClass(
       Roaring64NavigableMap left, Roaring64NavigableMap right) {
-    if (left.supplier.getClass() == right.supplier.getClass()) {
+    if (sameFixedSupplier(left.supplier, right.supplier)) {
       return true;
     }
-    Class<? extends BitmapDataProvider> leftClass = storedBitmapClass(left);
-    Class<? extends BitmapDataProvider> rightClass = storedBitmapClass(right);
+    Class<? extends BitmapDataProvider> leftClass = uniformStoredBitmapClass(left);
+    Class<? extends BitmapDataProvider> rightClass = uniformStoredBitmapClass(right);
     return leftClass != null && leftClass == rightClass;
   }
 
-  private static Class<? extends BitmapDataProvider> storedBitmapClass(
+  private static boolean sameFixedSupplier(
+      BitmapDataProviderSupplier left, BitmapDataProviderSupplier right) {
+    if (left == right) {
+      return true;
+    }
+    return (left instanceof RoaringBitmapSupplier && right instanceof RoaringBitmapSupplier)
+        || (left instanceof MutableRoaringBitmapSupplier
+            && right instanceof MutableRoaringBitmapSupplier);
+  }
+
+  // Null when the map is empty or its live buckets are not all one class.
+  private static Class<? extends BitmapDataProvider> uniformStoredBitmapClass(
       Roaring64NavigableMap map) {
+    Class<? extends BitmapDataProvider> found = null;
     for (BitmapDataProvider bitmap : map.highToBitmap.values()) {
-      if (bitmap != null && !bitmap.isEmpty()) {
-        return bitmap.getClass();
+      if (bitmap == null || bitmap.isEmpty()) {
+        continue;
+      }
+      if (found == null) {
+        found = bitmap.getClass();
+      } else if (found != bitmap.getClass()) {
+        return null;
       }
     }
-    return null;
+    return found;
   }
 
   private static boolean contributesBuckets(Roaring64NavigableMap map) {
@@ -1324,6 +1384,16 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return;
     }
 
+    deferSupplierAdopt = true;
+    try {
+      xorBuckets(x2);
+    } finally {
+      deferSupplierAdopt = false;
+    }
+    adoptUniformImport();
+  }
+
+  private void xorBuckets(final Roaring64NavigableMap x2) {
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
       Integer high = e2.getKey();
@@ -1369,7 +1439,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       // x2 may order highs differently, so the first entry is not always the lowest.
       invalidateAboveHigh(high);
     }
-    adoptUniformImport();
   }
 
   /**

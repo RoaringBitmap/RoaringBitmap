@@ -13,6 +13,7 @@ import static org.roaringbitmap.longlong.TestRoaring64Bitmap.getSourceForAllKind
 
 import org.roaringbitmap.BitmapDataProvider;
 import org.roaringbitmap.BitmapDataProviderSupplier;
+import org.roaringbitmap.FastRankRoaringBitmap;
 import org.roaringbitmap.RoaringBitmap;
 import org.roaringbitmap.RoaringBitmapSupplier;
 import org.roaringbitmap.TestAdversarialInputs;
@@ -3617,6 +3618,153 @@ public class TestRoaring64NavigableMap {
     assertEquals(1L, Roaring64NavigableMap.andCardinality(union, probe));
   }
 
+  // One lambda class captures the buffer flag. Equal classes are not the same bitmap.
+  @Test
+  public void staticOrKeepsTheDefaultSupplierWhenAFactoryCapturesItsBitmap() {
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(bufferOrHeap(true));
+    Roaring64NavigableMap roaring = new Roaring64NavigableMap(bufferOrHeap(false));
+    mutable.addLong(0L);
+    roaring.addLong(1L << 32);
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(mutable, roaring);
+    long added = 2L << 32;
+    union.addLong(added);
+
+    assertEquals(MutableRoaringBitmap.class, union.getHighToBitmap().get(0).getClass());
+    assertEquals(RoaringBitmap.class, union.getHighToBitmap().get(1).getClass());
+    assertEquals(RoaringBitmap.class, union.getHighToBitmap().get(2).getClass());
+    Roaring64NavigableMap probe = new Roaring64NavigableMap();
+    probe.addLong(added);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, probe));
+  }
+
+  @Test
+  public void staticOrKeepsACapturedSupplierWhenBothMapsStoreItsBitmap() {
+    Roaring64NavigableMap left = new Roaring64NavigableMap(bufferOrHeap(true));
+    Roaring64NavigableMap right = new Roaring64NavigableMap(bufferOrHeap(true));
+    left.addLong(0L);
+    right.addLong(1L << 32);
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(left, right);
+    long added = 2L << 32;
+    union.addLong(added);
+
+    assertEquals(MutableRoaringBitmap.class, union.getHighToBitmap().get(2).getClass());
+    Roaring64NavigableMap probe = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    probe.addLong(added);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(union, probe));
+  }
+
+  // The roaring high is cancelled before the mask inserts another roaring high.
+  // The mutable bucket must not become the supplier for that insert.
+  @Test
+  public void xorDoesNotAdoptFromAPartialMask() {
+    Roaring64NavigableMap dest = new Roaring64NavigableMap();
+    dest.addLong(1L);
+    Roaring64NavigableMap imported = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long importedValue = 1L << 32;
+    imported.addLong(importedValue);
+    dest.or(imported);
+
+    Roaring64NavigableMap mask = new Roaring64NavigableMap();
+    mask.addLong(1L);
+    long inserted = 2L << 32;
+    mask.addLong(inserted);
+    dest.xor(mask);
+
+    long added = 3L << 32;
+    dest.addLong(added);
+
+    assertFalse(dest.contains(1L));
+    assertTrue(dest.contains(importedValue));
+    assertTrue(dest.contains(inserted));
+    assertEquals(MutableRoaringBitmap.class, dest.getHighToBitmap().get(1).getClass());
+    assertEquals(RoaringBitmap.class, dest.getHighToBitmap().get(2).getClass());
+    assertEquals(RoaringBitmap.class, dest.getHighToBitmap().get(3).getClass());
+    Roaring64NavigableMap probe = new Roaring64NavigableMap();
+    probe.addLong(added);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(dest, probe));
+  }
+
+  @Test
+  public void xorAdoptsWhenTheMaskLeavesOneImportedClass() {
+    Roaring64NavigableMap dest = new Roaring64NavigableMap();
+    dest.addLong(1L);
+    Roaring64NavigableMap imported = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    imported.addLong(1L << 32);
+    dest.or(imported);
+
+    Roaring64NavigableMap mask = new Roaring64NavigableMap();
+    mask.addLong(1L);
+    dest.xor(mask);
+
+    long added = 3L << 32;
+    dest.addLong(added);
+    assertEquals(MutableRoaringBitmap.class, dest.getHighToBitmap().get(1).getClass());
+    assertEquals(MutableRoaringBitmap.class, dest.getHighToBitmap().get(3).getClass());
+    Roaring64NavigableMap probe = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    probe.addLong(added);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(dest, probe));
+  }
+
+  @Test
+  public void xorThatClearsAMixedMapKeepsTheOriginalSupplier() {
+    Roaring64NavigableMap dest = new Roaring64NavigableMap();
+    dest.addLong(1L);
+    Roaring64NavigableMap imported = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long importedValue = 1L << 32;
+    imported.addLong(importedValue);
+    dest.or(imported);
+
+    Roaring64NavigableMap mask = new Roaring64NavigableMap();
+    mask.addLong(1L);
+    mask.or(imported);
+    dest.xor(mask);
+    assertTrue(dest.isEmpty());
+
+    long added = 3L << 32;
+    dest.addLong(added);
+    assertEquals(RoaringBitmap.class, dest.getHighToBitmap().get(3).getClass());
+    dest.addLong(importedValue);
+    assertEquals(MutableRoaringBitmap.class, dest.getHighToBitmap().get(1).getClass());
+  }
+
+  @Test
+  public void mixedSurvivingBucketsKeepTheCurrentSupplier() {
+    for (int order = 0; order < 2; order++) {
+      long mutableValue = order == 0 ? 1L << 32 : 2L << 32;
+      long rankedValue = order == 0 ? 2L << 32 : 1L << 32;
+      Roaring64NavigableMap dest = new Roaring64NavigableMap();
+      dest.addLong(1L);
+      Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+      mutable.addLong(mutableValue);
+      dest.or(mutable);
+      Roaring64NavigableMap ranked = new Roaring64NavigableMap(FastRankRoaringBitmap::new);
+      ranked.addLong(rankedValue);
+      dest.or(ranked);
+
+      dest.removeLong(1L);
+      long added = 3L << 32;
+      dest.addLong(added);
+
+      assertEquals(
+          MutableRoaringBitmap.class, dest.getHighToBitmap().get(high(mutableValue)).getClass());
+      assertTrue(dest.getHighToBitmap().get(high(rankedValue)) instanceof FastRankRoaringBitmap);
+      assertEquals(RoaringBitmap.class, dest.getHighToBitmap().get(high(added)).getClass());
+      Roaring64NavigableMap probe = new Roaring64NavigableMap();
+      probe.addLong(added);
+      assertEquals(1L, Roaring64NavigableMap.andCardinality(dest, probe));
+    }
+  }
+
+  private static int high(long value) {
+    return (int) (value >>> 32);
+  }
+
+  private static BitmapDataProviderSupplier bufferOrHeap(boolean buffer) {
+    return () -> buffer ? new MutableRoaringBitmap() : new RoaringBitmap();
+  }
+
   @Test
   public void andNotRestoresACancelledDefaultHigh() {
     Roaring64NavigableMap left = new Roaring64NavigableMap();
@@ -3850,6 +3998,24 @@ public class TestRoaring64NavigableMap {
     expected.or(unsigned);
     assertEquals(expected, union);
     assertFalse(union.getHighToBitmap().containsKey(9));
+    assertEquals(union, Roaring64NavigableMap.or(unsigned, signed));
+  }
+
+  @Test
+  public void orOfOppositeSignsMatchesInPlaceOr() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    signed.addLong(-5L);
+    signed.addLong(-1L);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    unsigned.addLong(1L);
+    unsigned.addLong(1L << 32);
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(signed, unsigned);
+    Roaring64NavigableMap expected = new Roaring64NavigableMap(false);
+    expected.or(signed);
+    expected.or(unsigned);
+    assertEquals(expected, union);
+    assertEquals(expected.getLongCardinality(), union.getLongCardinality());
     assertEquals(union, Roaring64NavigableMap.or(unsigned, signed));
   }
 
