@@ -2727,6 +2727,40 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void staticOrAndCardinalityMatchReference() {
+    Random random = new Random(962);
+    for (int round = 0; round < 200; round++) {
+      Roaring64NavigableMap[] maps = new Roaring64NavigableMap[2];
+      List<Set<Long>> references = new ArrayList<>();
+      for (int i = 0; i < 2; i++) {
+        maps[i] = new Roaring64NavigableMap(random.nextBoolean());
+        Set<Long> reference = new HashSet<>();
+        int size = random.nextInt(20);
+        for (int k = 0; k < size; k++) {
+          // few distinct values, with highs of both signs
+          long value = ((long) (random.nextInt(12) - 6) << 32) | random.nextInt(3);
+          maps[i].addLong(value);
+          reference.add(value);
+        }
+        references.add(reference);
+        // an empty bucket holds no value
+        maps[i].getHighToBitmap().putIfAbsent(random.nextInt(12) - 6, new RoaringBitmap());
+      }
+      Set<Long> union = new HashSet<>(references.get(0));
+      union.addAll(references.get(1));
+      Set<Long> intersection = new HashSet<>(references.get(0));
+      intersection.retainAll(references.get(1));
+
+      Roaring64NavigableMap or = Roaring64NavigableMap.or(maps[0], maps[1]);
+      Set<Long> actual = new HashSet<>();
+      or.forEach(actual::add);
+      assertEquals(union, actual);
+      assertEquals(union.size(), or.getLongCardinality());
+      assertEquals(intersection.size(), Roaring64NavigableMap.andCardinality(maps[0], maps[1]));
+    }
+  }
+
+  @Test
   public void flipRemovesEmptiedBucket() {
     BitmapDataProviderSupplier[] suppliers = {
       new RoaringBitmapSupplier(), new MutableRoaringBitmapSupplier()
