@@ -1028,7 +1028,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int prevOnesInRange = cardinalityInRange(begin, end);
     BufferUtil.resetBitmapRange(bitmap, begin, end);
     updateCardinality(prevOnesInRange, 0);
-    if (getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+    if (getCardinality() <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
       return toArrayContainer();
     }
     return this;
@@ -1556,13 +1556,14 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     if ((begin > end) || (end > (1 << 16))) {
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
-    MappeableBitmapContainer answer = clone();
-    int prevOnesInRange = answer.cardinalityInRange(begin, end);
-    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
-    answer.updateCardinality(prevOnesInRange, 0);
-    if (answer.getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
-      return answer.toArrayContainer();
+    int removed = cardinalityInRange(begin, end);
+    int newCard = cardinality - removed;
+    if (newCard <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      return copyAsArrayExcept(begin, end, newCard);
     }
+    MappeableBitmapContainer answer = clone();
+    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
+    answer.updateCardinality(removed, 0);
     return answer;
   }
 
@@ -1718,6 +1719,136 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
       throw new RuntimeException("Internal error.");
     }
     return ac;
+  }
+
+  // The result is an array, so write the surviving bits straight into it.
+  // Words fully outside [begin, end) are emitted as a span. Only the two
+  // boundary words are masked, and words the range covers are skipped.
+  // begin < end. A heap array is read directly; other views use absolute gets.
+  private MappeableArrayContainer copyAsArrayExcept(int begin, int end, int newCard) {
+    if (newCard == 0) {
+      return new MappeableArrayContainer();
+    }
+    MappeableArrayContainer ac = new MappeableArrayContainer(newCard);
+    char[] array = ac.content.array();
+    int len = bitmap.limit();
+    int pos;
+    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
+      pos = fillExcept(array, bitmap.array(), len, begin, end);
+    } else {
+      pos = fillExcept(array, bitmap, len, begin, end);
+    }
+    if (pos != newCard) {
+      throw new RuntimeException("Internal error.");
+    }
+    ac.cardinality = newCard;
+    return ac;
+  }
+
+  private static int fillExcept(char[] array, long[] words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words[first] & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words[first] & maskBelow(begin, first << 6);
+      long high = words[last] & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
+    }
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  private static int fillExcept(char[] array, LongBuffer words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words.get(first) & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words.get(first) & maskBelow(begin, first << 6);
+      long high = words.get(last) & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
+    }
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  // Lowest bits of the word, strictly below begin. Zero when begin starts the word.
+  private static long maskBelow(int begin, int wordBase) {
+    int from = begin - wordBase;
+    return from <= 0 ? 0L : -1L >>> (64 - from);
+  }
+
+  // Highest bits of the word, at and after end. Zero when end ends the word.
+  private static long maskAbove(int end, int wordBase) {
+    int to = end - wordBase;
+    return to >= 64 ? 0L : -1L << to;
+  }
+
+  // Bits of one word that sit outside [begin, end).
+  private static long maskOutside(int begin, int end, int wordBase) {
+    return maskBelow(begin, wordBase) | maskAbove(end, wordBase);
+  }
+
+  private static int appendWords(char[] array, long[] words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words[k], base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  private static int appendWords(char[] array, LongBuffer words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words.get(k), base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  // Bit positions within one byte. A dense word expands eight of these instead of
+  // walking each set bit.
+  private static final byte[][] BYTE_BITS = new byte[256][];
+
+  static {
+    for (int value = 0; value < 256; value++) {
+      int count = Integer.bitCount(value);
+      byte[] bits = new byte[count];
+      int at = 0;
+      for (int bit = 0; bit < 8; bit++) {
+        if ((value & (1 << bit)) != 0) {
+          bits[at++] = (byte) bit;
+        }
+      }
+      BYTE_BITS[value] = bits;
+    }
+  }
+
+  private static int appendWord(char[] array, long bitset, int base, int pos) {
+    if (bitset == 0) {
+      return pos;
+    }
+    // A few bits stay on the trailing-zero loop. Denser words expand a byte at a time.
+    if (Long.bitCount(bitset) < 8) {
+      while (bitset != 0) {
+        array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
+        bitset &= bitset - 1;
+      }
+      return pos;
+    }
+    for (int shift = 0; shift < 64; shift += 8) {
+      byte[] bits = BYTE_BITS[(int) ((bitset >>> shift) & 0xFF)];
+      for (int i = 0; i < bits.length; i++) {
+        array[pos++] = (char) (base + shift + (bits[i] & 0xFF));
+      }
+    }
+    return pos;
   }
 
   @Override

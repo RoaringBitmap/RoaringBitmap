@@ -23,6 +23,7 @@ import java.io.ObjectOutput;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
+import java.nio.LongBuffer;
 import java.util.Arrays;
 import java.util.Iterator;
 
@@ -1080,7 +1081,27 @@ public final class MappeableArrayContainer extends MappeableContainer implements
     if (!BufferUtil.isBackedBySimpleArray(this.content)) {
       throw new RuntimeException("Should not happen. Internal bug.");
     }
-    Util.fillArray(bitmapContainer.bitmap.array(), content.array());
+    LongBuffer bitmap = bitmapContainer.bitmap;
+    char[] array = content.array();
+    // array() ignores position, limit and arrayOffset, and a direct buffer has no array.
+    if (bitmap.hasArray()
+        && bitmap.arrayOffset() == 0
+        && bitmap.position() == 0
+        && bitmap.limit() == bitmap.array().length) {
+      Util.fillArray(bitmap.array(), array);
+      return;
+    }
+    int pos = 0;
+    int base = 0;
+    int len = bitmap.limit();
+    for (int k = 0; k < len; ++k) {
+      long bitset = bitmap.get(k);
+      while (bitset != 0) {
+        array[pos++] = (char) (base + Long.numberOfTrailingZeros(bitset));
+        bitset &= (bitset - 1);
+      }
+      base += 64;
+    }
   }
 
   // for use in inot range known to be nonempty
