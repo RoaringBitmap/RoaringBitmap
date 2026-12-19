@@ -1872,7 +1872,9 @@ public class RoaringBitmap
    * data.
    *
    * After loading this RoaringBitmap, you can advance to the rest of the data (if there
-   * is more) by setting bbf.position(bbf.position() + bitmap.serializedSizeInBytes());
+   * is more) by setting bbf.position(bbf.position() + RoaringBitmap.portableDeserializeSize(bbf)).
+   * Prefer this over bitmap.serializedSizeInBytes(), which gives the size the bitmap would be
+   * written back to and can differ for bytes written elsewhere.
    *
    * Note that the input ByteBuffer is effectively copied (with the slice operation) so you should
    * expect the provided ByteBuffer to remain unchanged.
@@ -1886,6 +1888,26 @@ public class RoaringBitmap
     } catch (InvalidRoaringFormat cookie) {
       throw cookie.toIOException(); // we convert it to an IOException
     }
+  }
+
+  /**
+   * Returns how many bytes {@link #deserialize(ByteBuffer)} reads for the bitmap serialized at the
+   * buffer's position, without deserializing it, so that a serialized bitmap can be stepped over:
+   * for example a bucket of the portable 64-bit format. Only the headers and the run counts
+   * are read; like the deserializer, it ignores the optional offset table. The buffer's position,
+   * limit and byte order are unchanged.
+   *
+   * <p>This is the equivalent of {@code roaring_bitmap_portable_deserialize_size} in CRoaring: it
+   * returns 0 if the bytes between the position and the limit do not hold a serialized bitmap.
+   *
+   * <p>A non-zero result does not mean that the bitmap is valid. When deserializing from an
+   * untrusted source, call {@link #validate()} after deserialization.
+   *
+   * @param buffer the serialized bitmap, from its position to its limit
+   * @return the size in bytes of the serialized bitmap, or 0 if there is none
+   */
+  public static int portableDeserializeSize(ByteBuffer buffer) {
+    return RoaringArray.portableDeserializeSize(buffer);
   }
 
   @Override
