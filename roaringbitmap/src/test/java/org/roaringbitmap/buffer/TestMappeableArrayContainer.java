@@ -206,6 +206,28 @@ public class TestMappeableArrayContainer {
   }
 
   @Test
+  public void andNotEmptyIgnoresBufferPosition() {
+    CharBuffer buffer = CharBuffer.allocate(3);
+    buffer.put((char) 1);
+    buffer.put((char) 2);
+    buffer.put((char) 3);
+    MappeableArrayContainer container = new MappeableArrayContainer(buffer.asReadOnlyBuffer(), 3);
+    MappeableArrayContainer empty = new MappeableArrayContainer();
+
+    MappeableContainer difference = container.andNot(empty);
+    assertEquals(3, difference.getCardinality());
+    assertTrue(difference.contains((char) 1));
+    assertTrue(difference.contains((char) 2));
+    assertTrue(difference.contains((char) 3));
+
+    MappeableContainer symmetric = container.xor(empty);
+    assertEquals(3, symmetric.getCardinality());
+    assertTrue(symmetric.contains((char) 1));
+    assertTrue(symmetric.contains((char) 2));
+    assertTrue(symmetric.contains((char) 3));
+  }
+
+  @Test
   public void iandNotBitmap() {
     MappeableContainer ac = new MappeableArrayContainer();
     ac = ac.add(10, 20);
