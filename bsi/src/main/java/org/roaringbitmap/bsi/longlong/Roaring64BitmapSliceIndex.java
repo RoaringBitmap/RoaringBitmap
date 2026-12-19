@@ -3,6 +3,7 @@ package org.roaringbitmap.bsi.longlong;
 import org.roaringbitmap.bsi.BitmapSliceIndex;
 import org.roaringbitmap.bsi.Pair;
 import org.roaringbitmap.bsi.WritableUtils;
+import org.roaringbitmap.longlong.PeekableLongIterator;
 import org.roaringbitmap.longlong.Roaring64Bitmap;
 
 import java.io.DataInput;
@@ -579,11 +580,13 @@ public class Roaring64BitmapSliceIndex {
     if (null == foundSet || foundSet.isEmpty()) {
       return new Roaring64Bitmap();
     }
-    if (k >= foundSet.getLongCardinality()) {
-      return foundSet;
+    // A column missing from the index is not a stored zero.
+    Roaring64Bitmap candidates = Roaring64Bitmap.and(foundSet, this.ebM);
+    if (candidates.isEmpty() || k >= candidates.getLongCardinality()) {
+      return candidates;
     }
     Roaring64Bitmap re = new Roaring64Bitmap();
-    Roaring64Bitmap candidates = foundSet.clone();
+    long target = k;
 
     for (int x = this.bitCount() - 1; x >= 0 && !candidates.isEmpty() && k > 0; x--) {
       long cardinality = Roaring64Bitmap.and(candidates, this.bA[x]).getLongCardinality();
@@ -594,6 +597,18 @@ public class Roaring64BitmapSliceIndex {
         re.or(Roaring64Bitmap.and(candidates, this.bA[x]));
         candidates.andNot(this.bA[x]);
         k -= cardinality;
+      }
+    }
+    // Remaining candidates share the next value, including zero. Take enough to reach k.
+    if (re.getLongCardinality() < target) {
+      long skip = candidates.getLongCardinality() + re.getLongCardinality() - target;
+      PeekableLongIterator it = candidates.getLongIterator();
+      while (it.hasNext() && skip > 0) {
+        it.next();
+        skip--;
+      }
+      while (it.hasNext()) {
+        re.addLong(it.next());
       }
     }
     return re;

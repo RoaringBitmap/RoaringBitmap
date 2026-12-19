@@ -397,6 +397,52 @@ public class R64BSITest {
   }
 
   @Test
+  public void testTopKBreaksTiesAndKeepsZeros() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(0, 7);
+    bsi.setValue(1, 6);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 7);
+    bsi.setValue(4, 0);
+    bsi.setValue(5, 9);
+    bsi.setValue(6, 9);
+    bsi.setValue(7, 8);
+    bsi.setValue(8, 9);
+    bsi.setValue(9, 8);
+
+    Assertions.assertEquals(
+        Roaring64Bitmap.bitmapOf(5, 6, 8, 9), bsi.topK(bsi.getExistenceBitmap(), 4));
+    Assertions.assertEquals(
+        Roaring64Bitmap.bitmapOf(5, 6, 7, 8, 9), bsi.topK(bsi.getExistenceBitmap(), 5));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(6, 8), bsi.topK(bsi.getExistenceBitmap(), 2));
+
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(0, 0);
+    bsi.setValue(1, 0);
+    bsi.setValue(2, 1);
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2), bsi.topK(bsi.getExistenceBitmap(), 2));
+  }
+
+  @Test
+  public void testTopKIgnoresColumnsMissingFromTheIndex() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(1, 0);
+    bsi.setValue(2, 0);
+    bsi.setValue(3, 5);
+    Roaring64Bitmap filter = Roaring64Bitmap.bitmapOf(1, 2, 3, 100);
+
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(3), bsi.topK(filter, 1));
+    // The higher stored zero wins. Column 100 was never stored.
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(2, 3), bsi.topK(filter, 2));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2, 3), bsi.topK(filter, 4));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2, 3, 100), filter);
+
+    Roaring64Bitmap outside = Roaring64Bitmap.bitmapOf(100, 101);
+    Assertions.assertEquals(new Roaring64Bitmap(), bsi.topK(outside, 2));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(100, 101), outside);
+  }
+
+  @Test
   public void testTranspose() {
     bsi = new Roaring64BitmapSliceIndex();
     bsi.setValue(1, 2);
