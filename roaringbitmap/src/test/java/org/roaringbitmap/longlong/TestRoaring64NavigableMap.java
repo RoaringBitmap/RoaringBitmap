@@ -3318,6 +3318,68 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void deserializePortableForgetsTheClassOfARemovedImport() throws IOException {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(0L);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long removed = 1L << 32;
+    mutable.addLong(removed);
+    map.or(mutable);
+    map.removeLong(removed);
+
+    byte[] bytes = portableBuckets(new int[] {2}, new RoaringBitmap[] {RoaringBitmap.bitmapOf(4)});
+    map.deserializePortable(new DataInputStream(new ByteArrayInputStream(bytes)));
+
+    long restored = removed | 3L;
+    map.addLong(restored);
+    Roaring64NavigableMap probe = new Roaring64NavigableMap();
+    probe.addLong(restored);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(map, probe));
+    assertTrue(map.contains((2L << 32) | 4L));
+    assertFalse(map.contains(0L));
+  }
+
+  @Test
+  public void deserializePortableRestoresTheConstructorSupplier() throws IOException {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    mutable.addLong(1L << 32);
+    map.or(mutable);
+
+    byte[] bytes = portableBuckets(new int[] {4}, new RoaringBitmap[] {RoaringBitmap.bitmapOf(9)});
+    map.deserializePortable(new DataInputStream(new ByteArrayInputStream(bytes)));
+
+    long added = 6L << 32;
+    map.addLong(added);
+    Roaring64NavigableMap probe = new Roaring64NavigableMap();
+    probe.addLong((4L << 32) | 9L);
+    probe.addLong(added);
+    assertEquals(2L, Roaring64NavigableMap.andCardinality(map, probe));
+  }
+
+  @Test
+  public void failedDeserializePortableKeepsARemovedBitmapClass() throws IOException {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(0L);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long removed = (1L << 32) | 3L;
+    mutable.addLong(removed);
+    map.or(mutable);
+    map.removeLong(removed);
+
+    byte[] truncated = new byte[] {1, 2, 3};
+    assertThrows(
+        IOException.class,
+        () -> map.deserializePortable(new DataInputStream(new ByteArrayInputStream(truncated))));
+
+    map.addLong(removed);
+    Roaring64NavigableMap probe = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    probe.addLong(removed);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(map, probe));
+    assertTrue(map.contains(0L));
+  }
+
+  @Test
   public void andCardinalityMixedNonNegativeAndPrefix() {
     Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
     Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
@@ -3390,6 +3452,53 @@ public class TestRoaring64NavigableMap {
   }
 
   @Test
+  public void andRemovesAnInteriorHighWithoutAdoptingItsSuccessor() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    map.addLong(0L);
+    map.addLong(1L << 32);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    mutable.addLong(2L << 32);
+    map.or(mutable);
+
+    Roaring64NavigableMap mask = new Roaring64NavigableMap();
+    mask.addLong(0L);
+    Roaring64NavigableMap maskHigh = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    maskHigh.addLong(2L << 32);
+    mask.or(maskHigh);
+    map.and(mask);
+
+    long restored = (1L << 32) | 3L;
+    map.addLong(restored);
+    Roaring64NavigableMap probe = new Roaring64NavigableMap();
+    probe.addLong(restored);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(map, probe));
+    assertTrue(map.contains(0L));
+    assertTrue(map.contains(2L << 32));
+    assertTrue(map.contains(restored));
+  }
+
+  @Test
+  public void flipRestoresTheNativeHighAfterTheSupplierIsAdopted() {
+    Roaring64NavigableMap map = new Roaring64NavigableMap();
+    long nativeValue = 0L;
+    map.addLong(nativeValue);
+    Roaring64NavigableMap mutable = new Roaring64NavigableMap(new MutableRoaringBitmapSupplier());
+    long imported = 1L << 32;
+    mutable.addLong(imported);
+    map.or(mutable);
+
+    map.flip(nativeValue);
+    map.flip(nativeValue);
+
+    Roaring64NavigableMap original = new Roaring64NavigableMap();
+    original.addLong(nativeValue);
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(map, original));
+    assertEquals(1L, Roaring64NavigableMap.andCardinality(map, mutable));
+    assertTrue(map.contains(nativeValue));
+    assertTrue(map.contains(imported));
+  }
+
+  @Test
   public void andCardinalitySkipsALongPrefixOfTheSmallerMap() {
     Roaring64NavigableMap small = new Roaring64NavigableMap();
     Roaring64NavigableMap large = new Roaring64NavigableMap();
@@ -3405,6 +3514,53 @@ public class TestRoaring64NavigableMap {
     large.addLong(match | 8L);
     assertEquals(1L, Roaring64NavigableMap.andCardinality(small, large));
     assertEquals(1L, Roaring64NavigableMap.andCardinality(large, small));
+  }
+
+  @Test
+  public void orMergesASharedPrefixWhenOneMapHasATrailingNegative() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    for (int i = 0; i < 64; i++) {
+      long value = ((long) i) << 32 | 3L;
+      signed.addLong(value);
+      unsigned.addLong(value);
+    }
+    unsigned.addLong(-1L);
+    signed.addLong(1L << 40);
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(signed, unsigned);
+    Roaring64NavigableMap expected = new Roaring64NavigableMap(false);
+    expected.or(signed);
+    expected.or(unsigned);
+    assertEquals(expected, union);
+    assertEquals(expected.getLongCardinality(), union.getLongCardinality());
+
+    Roaring64NavigableMap swapped = Roaring64NavigableMap.or(unsigned, signed);
+    assertEquals(expected, swapped);
+  }
+
+  @Test
+  public void orMergesBothSignsWhenSignednessDiffers() {
+    Roaring64NavigableMap signed = new Roaring64NavigableMap(true);
+    Roaring64NavigableMap unsigned = new Roaring64NavigableMap(false);
+    signed.addLong(-5L);
+    signed.addLong(-1L);
+    signed.addLong(((long) Integer.MIN_VALUE) << 32);
+    signed.addLong(1L);
+    signed.addLong(1L << 32);
+    unsigned.addLong(-5L);
+    unsigned.addLong(-2L);
+    unsigned.addLong(4L);
+    unsigned.addLong(1L << 33);
+    unsigned.getHighToBitmap().put(9, new RoaringBitmap());
+
+    Roaring64NavigableMap union = Roaring64NavigableMap.or(signed, unsigned);
+    Roaring64NavigableMap expected = new Roaring64NavigableMap(false);
+    expected.or(signed);
+    expected.or(unsigned);
+    assertEquals(expected, union);
+    assertFalse(union.getHighToBitmap().containsKey(9));
+    assertEquals(union, Roaring64NavigableMap.or(unsigned, signed));
   }
 
   @Test

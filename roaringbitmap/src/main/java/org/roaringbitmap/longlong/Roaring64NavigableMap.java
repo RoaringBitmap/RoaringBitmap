@@ -335,8 +335,14 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       bucketsOfOtherClass--;
     }
     forgetBucket();
+    // The remaining buckets are the other class, so later adds use it. The high
+    // just removed has to come back as its own class, which adopt() would forget.
     if (nonEmptyHighs > 0 && bucketsOfOtherClass == nonEmptyHighs && bucketsOfOtherClass > 0) {
+      Class<? extends BitmapDataProvider> removedClass = bitmap == null ? null : bitmap.getClass();
       adoptFromRemaining();
+      if (removedClass != null && !produces(removedClass)) {
+        rememberRemovedClass(high, removedClass);
+      }
       return;
     }
     if (!otherClass) {
@@ -1038,11 +1044,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     Roaring64NavigableMap result = resultWithSharedSupplier(x1, x2);
 
     // One order when the keys already sort the same way, including nonnegative
-    // keys stored under different signedness. A mixed sign is still found by key.
+    // keys stored under different signedness. Otherwise each sign is its own
+    // merge: within a sign the signed and unsigned orders agree.
     if (sameHighOrder(x1, x2)) {
       orSameOrder(x1, x2, result);
     } else {
-      orMixedOrder(x1, x2, result);
+      orBySign(x1, x2, result);
     }
 
     result.resetPerfHelpers();
@@ -1051,12 +1058,44 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   private static void orSameOrder(
       Roaring64NavigableMap x1, Roaring64NavigableMap x2, Roaring64NavigableMap result) {
-    Iterator<Entry<Integer, BitmapDataProvider>> it1 = x1.highToBitmap.entrySet().iterator();
-    Iterator<Entry<Integer, BitmapDataProvider>> it2 = x2.highToBitmap.entrySet().iterator();
+    orMerge(
+        x1.highToBitmap.entrySet().iterator(),
+        x2.highToBitmap.entrySet().iterator(),
+        x1,
+        result);
+  }
+
+  // Negative keys and nonnegative keys are each in the same order under both
+  // comparators, so two merges cover a signed map against an unsigned map.
+  private static void orBySign(
+      Roaring64NavigableMap x1, Roaring64NavigableMap x2, Roaring64NavigableMap result) {
+    orMerge(highsOfSign(x1, true), highsOfSign(x2, true), x1, result);
+    orMerge(highsOfSign(x1, false), highsOfSign(x2, false), x1, result);
+  }
+
+  private static Iterator<Entry<Integer, BitmapDataProvider>> highsOfSign(
+      Roaring64NavigableMap map, boolean nonnegative) {
+    NavigableMap<Integer, BitmapDataProvider> highs = map.highToBitmap;
+    SortedMap<Integer, BitmapDataProvider> view;
+    if (map.signedLongs) {
+      view = nonnegative ? highs.tailMap(0) : highs.headMap(0);
+    } else {
+      // Unsigned order places every nonnegative key before Integer.MIN_VALUE.
+      view =
+          nonnegative ? highs.headMap(Integer.MIN_VALUE) : highs.tailMap(Integer.MIN_VALUE);
+    }
+    return view.entrySet().iterator();
+  }
+
+  private static void orMerge(
+      Iterator<Entry<Integer, BitmapDataProvider>> it1,
+      Iterator<Entry<Integer, BitmapDataProvider>> it2,
+      Roaring64NavigableMap order,
+      Roaring64NavigableMap result) {
     Entry<Integer, BitmapDataProvider> e1 = nextNonEmpty(it1);
     Entry<Integer, BitmapDataProvider> e2 = nextNonEmpty(it2);
     while (e1 != null && e2 != null) {
-      int cmp = x1.compare(e1.getKey(), e2.getKey());
+      int cmp = order.compare(e1.getKey(), e2.getKey());
       if (cmp == 0) {
         pushUnion(e1, e2, result);
         e1 = nextNonEmpty(it1);
@@ -1077,39 +1116,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       pushClonedEntry(e2, result);
       e2 = nextNonEmpty(it2);
     }
-  }
-
-  private static void orMixedOrder(
-      Roaring64NavigableMap x1, Roaring64NavigableMap x2, Roaring64NavigableMap result) {
-    // Union a shared high in one step. Clone only a bucket the other map does not have.
-    for (Entry<Integer, BitmapDataProvider> entry : x1.highToBitmap.entrySet()) {
-      BitmapDataProvider lowBitmap1 = entry.getValue();
-      if (lowBitmap1.isEmpty()) {
-        continue;
-      }
-      Integer high = entry.getKey();
-      BitmapDataProvider lowBitmap2 = x2.highToBitmap.get(high);
-      if (lowBitmap2 == null || lowBitmap2.isEmpty()) {
-        pushClonedEntry(entry, result);
-      } else {
-        pushUnion(entry, highToEntry(high, lowBitmap2), result);
-      }
-    }
-    for (Entry<Integer, BitmapDataProvider> entry : x2.highToBitmap.entrySet()) {
-      BitmapDataProvider lowBitmap2 = entry.getValue();
-      if (lowBitmap2.isEmpty()) {
-        continue;
-      }
-      BitmapDataProvider lowBitmap1 = x1.highToBitmap.get(entry.getKey());
-      if (lowBitmap1 == null || lowBitmap1.isEmpty()) {
-        pushClonedEntry(entry, result);
-      }
-    }
-  }
-
-  private static Entry<Integer, BitmapDataProvider> highToEntry(
-      Integer high, BitmapDataProvider bitmap) {
-    return new AbstractMap.SimpleImmutableEntry<>(high, bitmap);
   }
 
   private static Entry<Integer, BitmapDataProvider> nextNonEmpty(
@@ -1358,9 +1364,11 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap2 = x2.highToBitmap.get(high);
 
       if (lowBitmap2 == null) {
-        // None of given high values are present in x2
+        // None of given high values are present in x2. TreeMap copies the
+        // successor into a two-child entry on remove, so read the bitmap first.
+        BitmapDataProvider removed = e1.getValue();
         thisIterator.remove();
-        dropHigh(high, e1.getValue());
+        dropHigh(high, removed);
       } else {
         BitmapDataProvider lowBitmap1 = e1.getValue();
 
@@ -2209,7 +2217,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         throw new IOException("Bucket keys must be strictly increasing");
       }
       previousHigh = unsignedHigh;
-      BitmapDataProvider provider = newRoaringBitmap();
+      // The constructor supplier. An adopted import must not choose the new buckets.
+      BitmapDataProvider provider = constructedSupplier.newEmpty();
       if (provider instanceof RoaringBitmap) {
         ((RoaringBitmap) provider).deserialize(in);
       } else if (provider instanceof MutableRoaringBitmap) {
@@ -2224,10 +2233,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
     }
 
-    // Portable format handles only unsigned longs
+    // Portable format handles only unsigned longs. Bookkeeping is committed with the
+    // tree, so a failed read leaves an imported class remembered.
     signedLongs = false;
     highToBitmap = deserialized;
     nonEmptyHighs = deserialized.size();
+    supplier = constructedSupplier;
+    suppliedBitmapClassKnown = false;
+    bucketsOfOtherClass = 0;
+    removedBitmapClass = null;
     resetPerfHelpers();
   }
 
