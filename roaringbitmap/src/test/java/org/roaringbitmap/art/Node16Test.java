@@ -1,8 +1,13 @@
 package org.roaringbitmap.art;
 
+import static org.roaringbitmap.art.NodeCommon.checkKeyAndPosAlign;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import static org.roaringbitmap.art.NodeCommon.checkKeyAndPosAlign;
+
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
 
 public class Node16Test {
 
@@ -73,6 +78,70 @@ public class Node16Test {
     int pos = node48.getChildPos((byte) 16);
     Assertions.assertEquals(maxPos, pos);
     checkKeyAndPosAlign(node48);
+  }
+
+  @Test
+  public void testInsertKeepsUnsignedOrder() {
+    Node16 node16 = new Node16(0);
+    LeafNode[] leaves = new LeafNode[256];
+    for (int i = 0; i < 256; i++) {
+      leaves[i] = new LeafNode(i, i);
+    }
+    // descending keys straddling the signed boundary, each one shifting every key so far
+    int[] keys = {255, 200, 129, 128, 127, 100, 1, 0};
+    for (int k : keys) {
+      node16 = (Node16) node16.insert(leaves[k], (byte) k);
+    }
+    // these land in the first half, carrying its last key into the second half
+    int[] more = {2, 130, 99, 254, 3, 126, 131, 4};
+    for (int k : more) {
+      node16 = (Node16) node16.insert(leaves[k], (byte) k);
+    }
+    int[] expected = {0, 1, 2, 3, 4, 99, 100, 126, 127, 128, 129, 130, 131, 200, 254, 255};
+    Assertions.assertEquals(16, node16.count);
+    for (int i = 0; i < 16; i++) {
+      Assertions.assertEquals((byte) expected[i], node16.getChildKey(i));
+      Assertions.assertSame(leaves[expected[i]], node16.getChild(i));
+    }
+    checkKeyAndPosAlign(node16);
+  }
+
+  @Test
+  public void testRandomInsertAndRemove() {
+    Random random = new Random(1234);
+    LeafNode[] leaves = new LeafNode[256];
+    for (int i = 0; i < 256; i++) {
+      leaves[i] = new LeafNode(i, i);
+    }
+    for (int trial = 0; trial < 200; trial++) {
+      Node16 node16 = new Node16(0);
+      TreeMap<Integer, LeafNode> model = new TreeMap<>();
+      for (int step = 0; step < 100; step++) {
+        // stay between 5 and 16 children, so the node neither shrinks nor grows
+        boolean insert = model.size() < 5 || (model.size() < 16 && random.nextBoolean());
+        if (insert) {
+          int k = random.nextInt(256);
+          if (model.containsKey(k)) {
+            continue;
+          }
+          node16 = (Node16) node16.insert(leaves[k], (byte) k);
+          model.put(k, leaves[k]);
+        } else {
+          int pos = random.nextInt(model.size());
+          Integer k = (Integer) model.keySet().toArray()[pos];
+          node16 = (Node16) node16.remove(pos);
+          model.remove(k);
+        }
+        Assertions.assertEquals(model.size(), node16.count);
+        int i = 0;
+        for (Map.Entry<Integer, LeafNode> e : model.entrySet()) {
+          Assertions.assertEquals((byte) (int) e.getKey(), node16.getChildKey(i));
+          Assertions.assertSame(e.getValue(), node16.getChild(i));
+          i++;
+        }
+      }
+      checkKeyAndPosAlign(node16);
+    }
   }
 
   @Test
