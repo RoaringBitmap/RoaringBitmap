@@ -21,13 +21,21 @@ public class RoaringBitSet extends BitSet {
     this.roaringBitmap = roaringBitmap;
   }
 
+  private static void checkBitIndex(int bitIndex) {
+    if (bitIndex < 0) {
+      throw new IndexOutOfBoundsException("bitIndex < 0: " + bitIndex);
+    }
+  }
+
   @Override
   public void set(int bitIndex) {
+    checkBitIndex(bitIndex);
     roaringBitmap.add(bitIndex);
   }
 
   @Override
   public void set(int bitIndex, boolean value) {
+    checkBitIndex(bitIndex);
     if (value) {
       roaringBitmap.add(bitIndex);
     } else {
@@ -51,6 +59,7 @@ public class RoaringBitSet extends BitSet {
 
   @Override
   public void clear(int bitIndex) {
+    checkBitIndex(bitIndex);
     roaringBitmap.remove(bitIndex);
   }
 
@@ -66,6 +75,7 @@ public class RoaringBitSet extends BitSet {
 
   @Override
   public boolean get(int bitIndex) {
+    checkBitIndex(bitIndex);
     return roaringBitmap.contains(bitIndex);
   }
 
@@ -202,6 +212,7 @@ public class RoaringBitSet extends BitSet {
 
   @Override
   public void flip(int bitIndex) {
+    checkBitIndex(bitIndex);
     roaringBitmap.flip((long) bitIndex, (long) bitIndex + 1);
   }
 

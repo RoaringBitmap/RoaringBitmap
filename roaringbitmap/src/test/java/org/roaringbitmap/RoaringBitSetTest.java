@@ -2,6 +2,7 @@ package org.roaringbitmap;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.BitSet;
 import java.util.HashSet;
@@ -277,6 +278,32 @@ public class RoaringBitSetTest {
     }
 
     Assertions.assertEquals(failCount, 0);
+  }
+
+  @Test
+  public void testNegativeBitIndex() {
+    RoaringBitSet bits = new RoaringBitSet();
+    for (boolean set : new boolean[] {false, true}) {
+      bits.set(0, set);
+      assertNegativeIndexRejected(bits, () -> bits.set(-1));
+      assertNegativeIndexRejected(bits, () -> bits.set(-1, true));
+      assertNegativeIndexRejected(bits, () -> bits.set(-1, false));
+      assertNegativeIndexRejected(bits, () -> bits.clear(-1));
+      assertNegativeIndexRejected(bits, () -> bits.get(-1));
+      assertNegativeIndexRejected(bits, () -> bits.flip(-1));
+    }
+    assertNegativeIndexRejected(bits, () -> bits.set(Integer.MIN_VALUE));
+    assertNegativeIndexRejected(bits, () -> bits.flip(Integer.MIN_VALUE));
+  }
+
+  private static void assertNegativeIndexRejected(RoaringBitSet bits, Executable operation) {
+    int cardinality = bits.cardinality();
+    int length = bits.length();
+    boolean firstBit = bits.get(0);
+    Assertions.assertThrows(IndexOutOfBoundsException.class, operation);
+    Assertions.assertEquals(cardinality, bits.cardinality());
+    Assertions.assertEquals(length, bits.length());
+    Assertions.assertEquals(firstBit, bits.get(0));
   }
 
   @Test
