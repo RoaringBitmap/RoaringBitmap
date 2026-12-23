@@ -717,6 +717,7 @@ public class TestRoaringBitmap_FastRank {
         IllegalArgumentException.class,
         () -> rankRoaringBitmap.select(rankRoaringBitmap.getCardinality() + 1));
   }
+
   @Test
   public void rankAndSelectBeyondSignedIntegerRange() {
     // more than 2^31 values: cumulated cardinalities overflow a signed int
@@ -725,9 +726,7 @@ public class TestRoaringBitmap_FastRank {
     fast.remove(5);
     fast.remove(Integer.MIN_VALUE + 7);
     RoaringBitmap plain = RoaringBitmap.or(new RoaringBitmap(), fast);
-    int[] values = {
-      0, 6, 0x7FFFFFFF, Integer.MIN_VALUE, Integer.MIN_VALUE + 8, 0xC0000000, -2, -1
-    };
+    int[] values = {0, 6, 0x7FFFFFFF, Integer.MIN_VALUE, Integer.MIN_VALUE + 8, 0xC0000000, -2, -1};
     for (int x : values) {
       assertEquals(plain.rankLong(x), fast.rankLong(x), "rankLong " + Integer.toUnsignedString(x));
     }
