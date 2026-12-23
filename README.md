@@ -600,6 +600,7 @@ without deserializing it first:
 ```Java
     ByteBuffer serialized = ...; // for example, a mapped file
     bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
+    bitmap.andPortable(serialized); // intersection
 ```
 
 As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap. The

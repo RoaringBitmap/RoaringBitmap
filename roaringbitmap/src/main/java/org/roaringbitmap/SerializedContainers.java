@@ -282,6 +282,24 @@ public final class SerializedContainers {
   }
 
   /**
+   * Computes the intersection of a container with one of the serialized containers.
+   *
+   * @param c a container, which may be modified
+   * @param k index of the serialized container
+   * @return the intersection: c or a new container, which the caller owns
+   */
+  public Container and(Container c, int k) {
+    if (c.isFull()) {
+      return getContainer(k);
+    }
+    if (isBitmap(k) && c instanceof RunContainer) {
+      // the result cannot be stored in c, and it can be stored in the copy
+      return getContainer(k).iand(c);
+    }
+    return c.iand(getTemporaryContainer(k));
+  }
+
+  /**
    * Returns a new container, which the caller owns.
    *
    * @param k index of the container

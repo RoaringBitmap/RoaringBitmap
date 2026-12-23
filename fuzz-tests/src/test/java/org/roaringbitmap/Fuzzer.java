@@ -856,4 +856,15 @@ public class Fuzzer {
         (l, r) ->
             handlesPortable(Roaring64Bitmap::orPortable, (a, b) -> Roaring64Bitmap.or(a, b), l, r));
   }
+
+  @Test
+  public void andPortableInvariance() {
+    verifyInvariance(
+        "andPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(
+                Roaring64Bitmap::andPortable, (a, b) -> Roaring64Bitmap.and(a, b), l, r));
+  }
 }

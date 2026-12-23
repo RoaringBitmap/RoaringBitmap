@@ -635,6 +635,35 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
   }
 
   /**
+   * In-place bitwise AND (intersection) operation with a bitmap serialized in the portable
+   * 64-bit format, without deserializing it into a Roaring64Bitmap. The current bitmap is modified.
+   *
+   * <p>The buffer is used and checked, and its position moved, as with
+   * {@link #orPortable(ByteBuffer)}: the input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void andPortable(ByteBuffer serialized) throws IOException {
+    SerializedBuckets other = new SerializedBuckets(serialized);
+    // keep the common containers in a new tree, so that the others are not visited
+    HighLowContainer result = new HighLowContainer();
+    while (other.next()) {
+      long high = other.getHigh();
+      ContainerWithIndex containerWithIdx = highLowContainer.searchContainer(high);
+      if (containerWithIdx != null) {
+        Container freshContainer = other.and(containerWithIdx.getContainer());
+        if (!freshContainer.isEmpty()) {
+          result.put(LongUtils.highPart(high), freshContainer);
+        }
+      }
+    }
+    highLowContainer = result;
+    serialized.position(serialized.position() + other.serializedSize());
+  }
+
+  /**
    * Bitwise AND (intersection) operation. The provided bitmaps are *not* modified. This operation
    * is thread-safe as long as the provided bitmaps remain unchanged.
    *
