@@ -971,6 +971,40 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
   }
 
   /**
+   * In-place intersection with a serialized bitmap.
+   *
+   * @param other containers of the serialized bitmap
+   */
+  void and(SerializedContainers other) {
+    int kept = 0;
+    int pos = 0;
+    for (int k = 0; k < other.size() && pos < size; ++k) {
+      final char key = other.getKey(k);
+      if (keys[pos] < key) {
+        pos = advanceUntil(key, pos);
+      }
+      if (pos < size && keys[pos] == key) {
+        Container c = values[pos];
+        if (c.isFull()) {
+          c = other.getContainer(k);
+        } else if (other.isBitmap(k) && c instanceof RunContainer) {
+          // the result cannot be stored in c, and it can be stored in the copy
+          c = other.getContainer(k).iand(c);
+        } else {
+          c = c.iand(other.getTemporaryContainer(k));
+        }
+        if (!c.isEmpty()) {
+          keys[kept] = key;
+          values[kept] = c;
+          ++kept;
+        }
+        ++pos;
+      }
+    }
+    resize(kept);
+  }
+
+  /**
    * Finishes an in-place union/xor/lazy-union ({@code op}) once the receiver's structure must
    * change, merging both suffixes into fresh arrays in one pass. Avoids the per-key insert/remove
    * shift, which is quadratic when keys are interleaved.

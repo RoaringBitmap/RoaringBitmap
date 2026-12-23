@@ -253,11 +253,12 @@ the content has not been tempered with.
 This last examples also illustrates the use of `runOptimize()` which is sometimes
 helpful to reduce the size of the bitmaps.
 
-You can compute the union with a serialized bitmap in place, without deserializing it first:
+You can combine a bitmap with a serialized bitmap in place, without deserializing it first:
 
 ```Java
     ByteBuffer serialized = ...; // for example, a mapped file
-    rb.or(serialized); // throws an IOException if the input is not a valid bitmap
+    rb.or(serialized); // union: throws an IOException if the input is not a valid bitmap
+    rb.and(serialized); // intersection
 ```
 
 The input is entirely checked before `rb` is modified, so you need not call `validate()`, even when
