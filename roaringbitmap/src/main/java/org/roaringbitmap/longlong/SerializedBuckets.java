@@ -128,4 +128,9 @@ final class SerializedBuckets {
   Container andNot(Container c) {
     return bucket.containers.andNot(c, k);
   }
+
+  /** Computes the symmetric difference between c, which may be modified, and the container. */
+  Container xor(Container c) {
+    return bucket.containers.xor(c, k);
+  }
 }

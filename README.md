@@ -602,6 +602,7 @@ without deserializing it first:
     bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
     bitmap.andPortable(serialized); // intersection
     bitmap.andNotPortable(serialized); // difference
+    bitmap.xorPortable(serialized); // symmetric difference
 ```
 
 As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap. The
