@@ -923,16 +923,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        final Container c = values[pos];
-        if (c.isFull()) {
-          continue;
-        }
-        if (other.isBitmap(k) && !(c instanceof BitmapContainer)) {
-          // the result cannot be stored in c, and it can be stored in the copy
-          values[pos] = other.getContainer(k).ior(c);
-        } else {
-          values[pos] = c.ior(other.getTemporaryContainer(k));
-        }
+        values[pos] = other.or(values[pos], k);
       } else {
         ++missing;
       }

@@ -440,6 +440,40 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
   }
 
   /**
+   * In-place bitwise OR (union) operation with a bitmap serialized in the portable 64-bit format,
+   * without deserializing it into a Roaring64Bitmap. The current bitmap is modified.
+   *
+   * <p>The serialized bitmap starts at the buffer's position. As with
+   * {@link #deserializePortable(ByteBuffer)}, the buffer's position is moved past the bitmap on
+   * success, and is unchanged on failure; the buffer's limit need not indicate the end of the
+   * bitmap, and its byte order does not matter. The content, limit and byte order of the buffer
+   * are unchanged, and the current bitmap keeps no reference to it.
+   *
+   * <p>The input may come from an untrusted source: it is entirely checked before the current
+   * bitmap is modified, and there is no need to call {@link #validate()}. The inputs that are
+   * accepted are those for which {@link #deserializePortable(ByteBuffer)} succeeds and
+   * {@link #validate()} returns true. The content of the buffer must not change during the call.
+   *
+   * @param serialized the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void orPortable(ByteBuffer serialized) throws IOException {
+    SerializedBuckets other = new SerializedBuckets(serialized);
+    while (other.next()) {
+      long high = other.getHigh();
+      ContainerWithIndex containerWithIdx = highLowContainer.searchContainer(high);
+      if (containerWithIdx == null) {
+        highLowContainer.put(LongUtils.highPart(high), other.getContainer());
+      } else {
+        Container freshContainer = other.or(containerWithIdx.getContainer());
+        highLowContainer.replaceContainer(containerWithIdx.getContainerIdx(), freshContainer);
+      }
+    }
+    serialized.position(serialized.position() + other.serializedSize());
+  }
+
+  /**
    * Bitwise OR (union) operation. The provided bitmaps are *not* modified. This operation is
    * thread-safe as long as the provided bitmaps remain unchanged.
    *

@@ -7,6 +7,7 @@ package org.roaringbitmap;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import java.nio.ByteBuffer;
+import java.nio.LongBuffer;
 
 /**
  * The containers of a serialized bitmap, read from a ByteBuffer one at a time so that they can be
@@ -16,8 +17,11 @@ import java.nio.ByteBuffer;
  * RoaringArray#deserialize(ByteBuffer)} followed by {@link RoaringArray#validate()} accepts, so
  * that nothing after it can fail because of the input. The caller must not let the buffer change
  * while this object is in use.
+ *
+ * <p>This class is public only because the longlong package needs it: it is not meant for users,
+ * and may change from one version to the next.
  */
-final class SerializedContainers {
+public final class SerializedContainers {
   // each 16-bit lane of a long holds one value of an array container
   private static final long LANE_HIGH_BITS = 0x8000800080008000L;
 
@@ -40,9 +44,15 @@ final class SerializedContainers {
   // where the content of each container starts
   private final int[] offsets;
 
-  // storage for the containers returned by getTemporaryContainer
-  private char[] charBuffer = new char[0];
-  private long[] wordBuffer = null;
+  private final int serializedSize;
+
+  private final TemporaryStorage storage;
+
+  /** Storage for the containers returned by getTemporaryContainer. */
+  private static final class TemporaryStorage {
+    char[] chars = new char[0];
+    long[] words = null;
+  }
 
   /**
    * Checks a serialized bitmap.
@@ -52,6 +62,29 @@ final class SerializedContainers {
    *     a valid serialized bitmap
    */
   SerializedContainers(ByteBuffer bbf) {
+    this(bbf, new TemporaryStorage(), false);
+  }
+
+  /**
+   * Checks a bucket of the portable 64-bit format. The inputs that are accepted are the same as
+   * for a 32-bit bitmap, except that a run container may have no run: the 64-bit deserializers
+   * ignore it, see {@link #isEmpty(int)}.
+   *
+   * @param bbf the serialized bucket, from its position; left unchanged
+   * @param previous another bucket or null. Both use the same temporary storage: when an operation
+   *     is applied to one, no operation may be in progress on the other
+   * @return the containers of the bucket
+   * @throws InvalidRoaringFormat if the bytes between the position and the limit do not start with
+   *     a valid bucket
+   */
+  public static SerializedContainers ofBucket(ByteBuffer bbf, SerializedContainers previous) {
+    return new SerializedContainers(
+        bbf, previous == null ? new TemporaryStorage() : previous.storage, true);
+  }
+
+  private SerializedContainers(
+      ByteBuffer bbf, TemporaryStorage storage, boolean allowEmptyContainers) {
+    this.storage = storage;
     buffer = bbf.slice().order(LITTLE_ENDIAN);
     final int limit = buffer.limit();
     checkAvailable(limit, 4);
@@ -96,7 +129,9 @@ final class SerializedContainers {
         final int nbrruns = buffer.getChar(offset);
         offset += 2;
         checkAvailable(limit - offset, 4 * nbrruns);
-        checkRuns(offset, nbrruns);
+        if (nbrruns > 0 || !allowEmptyContainers) {
+          checkRuns(offset, nbrruns);
+        }
         offsets[k] = offset;
         offset += 4 * nbrruns;
       } else {
@@ -113,6 +148,7 @@ final class SerializedContainers {
         }
       }
     }
+    serializedSize = offset;
   }
 
   private static void checkAvailable(int available, int needed) {
@@ -143,10 +179,12 @@ final class SerializedContainers {
   }
 
   private void checkBitmap(int offset, int cardinality) {
-    final ByteBuffer buffer = this.buffer;
+    // with ByteBuffer.getLong, this loop can be several times slower
+    buffer.position(offset);
+    final LongBuffer words = buffer.asLongBuffer();
     int count = 0;
     for (int k = 0; k < BITMAP_WORDS; ++k) {
-      count += Long.bitCount(buffer.getLong(offset + 8 * k));
+      count += Long.bitCount(words.get(k));
     }
     if (count != cardinality) {
       throw new InvalidRoaringFormat("The cardinality of a bitmap container is wrong");
@@ -175,12 +213,42 @@ final class SerializedContainers {
     }
   }
 
-  int size() {
+  /**
+   * Returns the number of containers.
+   *
+   * @return the number of containers
+   */
+  public int size() {
     return size;
   }
 
-  char getKey(int k) {
+  /**
+   * Returns the number of bytes of the serialized bitmap.
+   *
+   * @return the size in bytes
+   */
+  public int serializedSize() {
+    return serializedSize;
+  }
+
+  /**
+   * Returns the 16 most significant bits of the values of a container.
+   *
+   * @param k index of the container
+   * @return the key
+   */
+  public char getKey(int k) {
     return buffer.getChar(headerOffset + 4 * k);
+  }
+
+  /**
+   * Whether a container has no value, which is only possible in a bucket of the 64-bit format.
+   *
+   * @param k index of the container
+   * @return true if the container is empty
+   */
+  public boolean isEmpty(int k) {
+    return isRun(k) && buffer.getChar(offsets[k] - 2) == 0;
   }
 
   private int getCardinality(int k) {
@@ -196,12 +264,30 @@ final class SerializedContainers {
   }
 
   /**
+   * Computes the union of a container with one of the serialized containers.
+   *
+   * @param c a container, which may be modified
+   * @param k index of the serialized container
+   * @return the union: c or a new container, which the caller owns
+   */
+  public Container or(Container c, int k) {
+    if (c.isFull()) {
+      return c;
+    }
+    if (isBitmap(k) && !(c instanceof BitmapContainer)) {
+      // the result cannot be stored in c, and it can be stored in the copy
+      return getContainer(k).ior(c);
+    }
+    return c.ior(getTemporaryContainer(k));
+  }
+
+  /**
    * Returns a new container, which the caller owns.
    *
    * @param k index of the container
    * @return a copy of the container
    */
-  Container getContainer(int k) {
+  public Container getContainer(int k) {
     final int offset = offsets[k];
     if (isRun(k)) {
       final int nbrruns = buffer.getChar(offset - 2);
@@ -239,17 +325,17 @@ final class SerializedContainers {
   }
 
   private char[] temporaryChars(int length) {
-    if (charBuffer.length < length) {
-      charBuffer = new char[Math.max(length, 2 * charBuffer.length)];
+    if (storage.chars.length < length) {
+      storage.chars = new char[Math.max(length, 2 * storage.chars.length)];
     }
-    return charBuffer;
+    return storage.chars;
   }
 
   private long[] temporaryWords() {
-    if (wordBuffer == null) {
-      wordBuffer = new long[BITMAP_WORDS];
+    if (storage.words == null) {
+      storage.words = new long[BITMAP_WORDS];
     }
-    return wordBuffer;
+    return storage.words;
   }
 
   private char[] readChars(int offset, int length, char[] destination) {

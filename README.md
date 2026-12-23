@@ -594,6 +594,18 @@ contains `1` and `65536`, while the unsigned maximum (`-1`) is discarded.
 
 Both 64-bit implementations support the [portable format](https://github.com/RoaringBitmap/RoaringFormatSpec#extension-for-64-bit-implementations): `Roaring64Bitmap` through `serializePortable` and `deserializePortable`, and `Roaring64NavigableMap` through `SERIALIZATION_MODE_PORTABLE`.
 
+You can combine a `Roaring64Bitmap` with a bitmap serialized in the portable format in place,
+without deserializing it first:
+
+```Java
+    ByteBuffer serialized = ...; // for example, a mapped file
+    bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
+```
+
+As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap. The
+input is entirely checked before `bitmap` is modified, so you need not call `validate()`: if there
+is an exception, `bitmap` and the position are unchanged.
+
 Range Bitmaps
 -------------
 
