@@ -231,8 +231,11 @@ final class SerializedContainers {
     if (cardinality > ArrayContainer.DEFAULT_MAX_SIZE) {
       return new BitmapContainer(readWords(offset, temporaryWords()), cardinality);
     }
-    return new ArrayContainer(
-        cardinality, readChars(offset, cardinality, temporaryChars(cardinality)));
+    // The constructor that takes a cardinality copies the array.
+    final ArrayContainer container =
+        new ArrayContainer(readChars(offset, cardinality, temporaryChars(cardinality)));
+    container.cardinality = cardinality;
+    return container;
   }
 
   private char[] temporaryChars(int length) {
