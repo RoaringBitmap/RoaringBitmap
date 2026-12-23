@@ -147,6 +147,12 @@ public class FastRankRoaringBitmap extends RoaringBitmap {
   }
 
   @Override
+  public void or(ByteBuffer serialized) throws IOException {
+    resetCache();
+    super.or(serialized);
+  }
+
+  @Override
   public void xor(RoaringBitmap x2) {
     resetCache();
     super.xor(x2);

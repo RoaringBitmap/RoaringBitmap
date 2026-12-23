@@ -253,6 +253,16 @@ the content has not been tempered with.
 This last examples also illustrates the use of `runOptimize()` which is sometimes
 helpful to reduce the size of the bitmaps.
 
+You can compute the union with a serialized bitmap in place, without deserializing it first:
+
+```Java
+    ByteBuffer serialized = ...; // for example, a mapped file
+    rb.or(serialized); // throws an IOException if the input is not a valid bitmap
+```
+
+The input is entirely checked before `rb` is modified, so you need not call `validate()`, even when
+the content comes from an untrusted source: if there is an exception, `rb` is unchanged.
+
 Operations that mutate a bitmap containing run containers (such as `add`, `remove`,
 `flip`, range additions or removals, or `limit`) do not always convert a run container
 back to an array or bitmap container when the runs stop being the most compact encoding.

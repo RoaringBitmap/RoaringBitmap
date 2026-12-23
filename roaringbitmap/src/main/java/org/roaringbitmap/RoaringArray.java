@@ -23,9 +23,9 @@ import java.util.NoSuchElementException;
  * by end users.
  */
 public final class RoaringArray implements Cloneable, Externalizable, AppendableStorage<Container> {
-  private static final char SERIAL_COOKIE_NO_RUNCONTAINER = 12346;
-  private static final char SERIAL_COOKIE = 12347;
-  private static final int NO_OFFSET_THRESHOLD = 4;
+  static final char SERIAL_COOKIE_NO_RUNCONTAINER = 12346;
+  static final char SERIAL_COOKIE = 12347;
+  static final int NO_OFFSET_THRESHOLD = 4;
 
   // bumped serialVersionUID with runcontainers, so default serialization
   // will not work...
@@ -901,10 +901,74 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
 
   static final int MERGE_OR = 0;
   static final int MERGE_XOR = 1;
+
   /** Lazy union that first converts the receiver's container to a bitmap, as naivelazyor does. */
   static final int MERGE_LAZY_OR = 2;
+
   /** Lazy union that keeps the receiver's container type, as lazyor does. */
   static final int MERGE_LAZY_OR_KEEP_TYPE = 3;
+
+  /**
+   * In-place union with a serialized bitmap.
+   *
+   * @param other containers of the serialized bitmap
+   */
+  void or(SerializedContainers other) {
+    // first the keys that both have: the keys of this array do not change
+    int missing = 0;
+    int pos = 0;
+    for (int k = 0; k < other.size(); ++k) {
+      final char key = other.getKey(k);
+      if (pos < size && keys[pos] < key) {
+        pos = advanceUntil(key, pos);
+      }
+      if (pos < size && keys[pos] == key) {
+        final Container c = values[pos];
+        if (c.isFull()) {
+          continue;
+        }
+        if (other.isBitmap(k) && !(c instanceof BitmapContainer)) {
+          // the result cannot be stored in c, and it can be stored in the copy
+          values[pos] = other.getContainer(k).ior(c);
+        } else {
+          values[pos] = c.ior(other.getTemporaryContainer(k));
+        }
+      } else {
+        ++missing;
+      }
+    }
+    insertMissing(other, missing);
+  }
+
+  /**
+   * Inserts copies of the containers of a serialized bitmap whose keys are not in this array.
+   * Goes from the last key to the first so that each container moves at most once.
+   *
+   * @param other containers of the serialized bitmap
+   * @param missing how many of its keys are not in this array
+   */
+  private void insertMissing(SerializedContainers other, int missing) {
+    if (missing == 0) {
+      return;
+    }
+    extendArray(missing);
+    int left = size;
+    size += missing;
+    for (int k = other.size() - 1; missing > 0; --k) {
+      final char key = other.getKey(k);
+      final int end = left;
+      while (left > 0 && keys[left - 1] > key) {
+        --left;
+      }
+      copyRange(left, end, left + missing);
+      if (left > 0 && keys[left - 1] == key) {
+        continue;
+      }
+      --missing;
+      keys[left + missing] = key;
+      values[left + missing] = other.getContainer(k);
+    }
+  }
 
   /**
    * Finishes an in-place union/xor/lazy-union ({@code op}) once the receiver's structure must
