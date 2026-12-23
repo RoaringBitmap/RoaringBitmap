@@ -105,4 +105,24 @@ public class RealDataBenchmarkSerialized {
       bh.consume(bitmap);
     }
   }
+
+  @Benchmark
+  public void andNot(SerializedState state, Blackhole bh) throws IOException {
+    RoaringBitmap[] bitmaps = state.getBitmaps();
+    for (int i = 1; i < bitmaps.length; ++i) {
+      RoaringBitmap bitmap = bitmaps[i - 1].clone();
+      bitmap.andNot(state.serialized[i]);
+      bh.consume(bitmap);
+    }
+  }
+
+  @Benchmark
+  public void andNotAfterDeserialize(SerializedState state, Blackhole bh) throws IOException {
+    RoaringBitmap[] bitmaps = state.getBitmaps();
+    for (int i = 1; i < bitmaps.length; ++i) {
+      RoaringBitmap bitmap = bitmaps[i - 1].clone();
+      bitmap.andNot(deserialize(state.serialized[i]));
+      bh.consume(bitmap);
+    }
+  }
 }
