@@ -932,7 +932,9 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         }
         if (other.isBitmap(k) && !(c instanceof BitmapContainer)) {
           // the result cannot be stored in c, and it can be stored in the copy
-          values[pos] = other.getContainer(k).ior(c);
+          final Container union = other.getContainer(k).ior(c);
+          // unlike the other unions, ior with an array does not convert a full result
+          values[pos] = union.isFull() ? RunContainer.full() : union;
         } else {
           values[pos] = c.ior(other.getTemporaryContainer(k));
         }

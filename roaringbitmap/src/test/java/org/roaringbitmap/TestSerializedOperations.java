@@ -222,6 +222,25 @@ public class TestSerializedOperations {
     }
   }
 
+  @Test
+  public void unionThatFillsBitmapContainer() throws IOException {
+    RoaringBitmap full = RoaringBitmap.bitmapOfRange(0, 65536);
+    for (RoaringBitmap x1 :
+        new RoaringBitmap[] {
+          RoaringBitmap.bitmapOf(5, 1000, 65535), // array container
+          RoaringBitmap.bitmapOfRange(100, 200), // run container
+        }) {
+      RoaringBitmap x2 = RoaringBitmap.andNot(full, x1);
+      x2.removeRunCompression();
+      RoaringBitmap actual = x1.clone();
+      actual.or(ByteBuffer.wrap(serialize(x2)));
+      assertEquals(full, actual);
+      // the result is a run container, as with the union of two bitmaps
+      assertArrayEquals(serialize(RoaringBitmap.or(x1, x2)), serialize(actual));
+      assertArrayEquals(serialize(full), serialize(actual));
+    }
+  }
+
   @ParameterizedTest
   @EnumSource(Operation.class)
   public void randomBitmaps(Operation op) throws IOException {
