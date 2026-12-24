@@ -272,7 +272,7 @@ public final class SerializedContainers {
    */
   public Container or(Container c, int k) {
     if (c.isFull()) {
-      return c;
+      return c instanceof BitmapContainer ? RunContainer.full() : c;
     }
     if (isBitmap(k) && !(c instanceof BitmapContainer)) {
       // the result cannot be stored in c, and it can be stored in the copy
