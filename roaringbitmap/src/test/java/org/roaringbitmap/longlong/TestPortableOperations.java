@@ -207,6 +207,20 @@ public class TestPortableOperations {
     }
   }
 
+  @Test
+  public void unionWithFullBitmapContainer() throws IOException {
+    RoaringBitmap full = RoaringBitmap.bitmapOfRange(0, 65536);
+    byte[] expected = portable(new long[] {3}, serialize(full));
+    RoaringBitmap bitmapContainer = full.clone();
+    bitmapContainer.removeRunCompression();
+    for (RoaringBitmap c : CONTAINERS) {
+      Roaring64Bitmap actual = deserialize(portable(new long[] {3}, serialize(bitmapContainer)));
+      actual.orPortable(ByteBuffer.wrap(portable(new long[] {3}, serialize(c))));
+      // the bitmap container is replaced by a run container
+      assertArrayEquals(expected, serialize(actual));
+    }
+  }
+
   @ParameterizedTest
   @EnumSource(Operation.class)
   public void randomBitmaps(Operation op) throws IOException {
