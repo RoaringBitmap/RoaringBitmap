@@ -240,7 +240,9 @@ final class SerializedContainers {
 
   private char[] temporaryChars(int length) {
     if (charBuffer.length < length) {
-      charBuffer = new char[Math.max(length, 2 * charBuffer.length)];
+      // An array container never needs more than DEFAULT_MAX_SIZE.
+      final int grown = Math.min(2 * charBuffer.length, ArrayContainer.DEFAULT_MAX_SIZE);
+      charBuffer = new char[Math.max(length, grown)];
     }
     return charBuffer;
   }
