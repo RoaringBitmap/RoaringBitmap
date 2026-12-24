@@ -30,6 +30,8 @@ public final class SerializedContainers {
 
   private static final int BITMAP_WORDS = BitmapContainer.MAX_CAPACITY / 64;
 
+  private static final char[] NO_CHARS = new char[0];
+
   // a slice: the position, limit and byte order of the caller's buffer do not change
   private final ByteBuffer buffer;
 
@@ -46,13 +48,12 @@ public final class SerializedContainers {
 
   private final int serializedSize;
 
-  private final TemporaryStorage storage;
+  // whose temporaryChars and temporaryWords this object uses: itself, or the first bucket
+  private final SerializedContainers storage;
 
-  /** Storage for the containers returned by getTemporaryContainer. */
-  private static final class TemporaryStorage {
-    char[] chars = new char[0];
-    long[] words = null;
-  }
+  // storage for the containers returned by getTemporaryContainer
+  private char[] temporaryChars = NO_CHARS;
+  private long[] temporaryWords = null;
 
   /**
    * Checks a serialized bitmap.
@@ -62,7 +63,7 @@ public final class SerializedContainers {
    *     a valid serialized bitmap
    */
   SerializedContainers(ByteBuffer bbf) {
-    this(bbf, new TemporaryStorage(), false);
+    this(bbf, null, false);
   }
 
   /**
@@ -78,13 +79,12 @@ public final class SerializedContainers {
    *     a valid bucket
    */
   public static SerializedContainers ofBucket(ByteBuffer bbf, SerializedContainers previous) {
-    return new SerializedContainers(
-        bbf, previous == null ? new TemporaryStorage() : previous.storage, true);
+    return new SerializedContainers(bbf, previous, true);
   }
 
   private SerializedContainers(
-      ByteBuffer bbf, TemporaryStorage storage, boolean allowEmptyContainers) {
-    this.storage = storage;
+      ByteBuffer bbf, SerializedContainers previous, boolean allowEmptyContainers) {
+    storage = previous == null ? this : previous.storage;
     buffer = bbf.slice().order(LITTLE_ENDIAN);
     final int limit = buffer.limit();
     checkAvailable(limit, 4);
@@ -354,17 +354,17 @@ public final class SerializedContainers {
   }
 
   private char[] temporaryChars(int length) {
-    if (storage.chars.length < length) {
-      storage.chars = new char[Math.max(length, 2 * storage.chars.length)];
+    if (storage.temporaryChars.length < length) {
+      storage.temporaryChars = new char[Math.max(length, 2 * storage.temporaryChars.length)];
     }
-    return storage.chars;
+    return storage.temporaryChars;
   }
 
   private long[] temporaryWords() {
-    if (storage.words == null) {
-      storage.words = new long[BITMAP_WORDS];
+    if (storage.temporaryWords == null) {
+      storage.temporaryWords = new long[BITMAP_WORDS];
     }
-    return storage.words;
+    return storage.temporaryWords;
   }
 
   private char[] readChars(int offset, int length, char[] destination) {
