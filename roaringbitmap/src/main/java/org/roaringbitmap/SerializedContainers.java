@@ -328,7 +328,10 @@ public final class SerializedContainers {
 
   private char[] temporaryChars(int length) {
     if (storage.temporaryChars.length < length) {
-      storage.temporaryChars = new char[Math.max(length, 2 * storage.temporaryChars.length)];
+      // An array container never needs more than DEFAULT_MAX_SIZE.
+      final int grown =
+          Math.min(2 * storage.temporaryChars.length, ArrayContainer.DEFAULT_MAX_SIZE);
+      storage.temporaryChars = new char[Math.max(length, grown)];
     }
     return storage.temporaryChars;
   }
