@@ -1538,7 +1538,8 @@ public final class RangeBitmap {
     private boolean dirty;
 
     /**
-     * Converts the appender into an immutable range index.
+     * Converts the appender into an immutable range index. Call {@link #clear()} before adding
+     * values for another index.
      *
      * @param supplier provides an appropriate ByteBuffer to store into
      * @return a queriable RangeBitmap
@@ -1569,7 +1570,8 @@ public final class RangeBitmap {
     }
 
     /**
-     * Call this to reuse the appender and its buffers
+     * Call this to reuse the appender and its buffers. All the values added so far are discarded,
+     * whether or not they were built into a RangeBitmap.
      */
     public void clear() {
       // no need to zero the buffers, we'll just write over them next time.
@@ -1579,10 +1581,18 @@ public final class RangeBitmap {
       rid = 0;
       key = 0;
       serializedContainerSize = 0;
+      if (dirty) {
+        // these rows were never flushed, so the containers still hold them
+        for (Container container : slice) {
+          container.clear();
+        }
+        dirty = false;
+      }
     }
 
     /**
-     * Returns the size of the RangeBitmap on disk.
+     * Returns the size of the RangeBitmap on disk. As with building, call {@link #clear()} before
+     * adding values for another index.
      *
      * @return the serialized size in bytes.
      */
@@ -1632,8 +1642,16 @@ public final class RangeBitmap {
      * Adds the value and associates it with the current row index.
      *
      * @param value the value, will be rejected if greater than max value.
+     * @throws IllegalStateException if the last block of rows was already flushed while incomplete,
+     *                               by building or by computing the serialized size. Call
+     *                               {@link #clear()} first, then add all the values again.
      */
     public void add(long value) {
+      // Only the last block of 2^16 rows may be incomplete.
+      if (key > rid >>> 16) {
+        throw new IllegalStateException(
+            "Cannot add values after building or computing the serialized size, call clear first");
+      }
       if ((value & rangeMask) == value) {
         long bits = ~value & rangeMask;
         mask |= bits;
