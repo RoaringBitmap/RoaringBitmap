@@ -181,6 +181,30 @@ public class TestSerializedOperations {
     }
   }
 
+  /** The public constructor of BitmapContainer accepts an array of any length. */
+  @ParameterizedTest
+  @EnumSource(Operation.class)
+  public void bitmapContainersOfUnusualLength(Operation op) throws IOException {
+    for (int length : new int[] {70, 1023, 1025, 2048}) {
+      long[] words = new long[length];
+      Arrays.fill(words, 0, Math.min(length, 1024), -1L);
+      words[3] = 0;
+      int cardinality = 64 * Math.min(length, 1024) - 64;
+      RoaringBitmap usual = RoaringBitmap.bitmapOf(1, 2, 3);
+      usual.append((char) 1, new BitmapContainer(Arrays.copyOf(words, 1024), cardinality));
+      for (RoaringBitmap c : containers()) {
+        // the first key changes before the bitmap container is reached
+        RoaringBitmap x2 = RoaringBitmap.bitmapOf(1, 7);
+        x2.append((char) 1, c.getContainerPointer().getContainer().clone());
+        RoaringBitmap x1 = RoaringBitmap.bitmapOf(1, 2, 3);
+        x1.append((char) 1, new BitmapContainer(words.clone(), cardinality));
+        op.inPlace(x1, ByteBuffer.wrap(serialize(x2)));
+        assertEquals(op.expected(usual, x2), x1);
+        assertTrue(x1.validate());
+      }
+    }
+  }
+
   @ParameterizedTest
   @EnumSource(Operation.class)
   public void randomBitmaps(Operation op) throws IOException {
