@@ -23,8 +23,12 @@ import org.roaringbitmap.buffer.MappeableBitmapContainer;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1807,5 +1811,51 @@ public class TestBitmapContainer {
     int[] seen = {0};
     result.forEach((char) 0, value -> seen[0]++);
     assertEquals(result.getCardinality(), seen[0]);
+  }
+
+  @Test
+  public void serializeWritesExactly1024Words() throws IOException {
+    long[] exact = new long[1024];
+    Arrays.fill(exact, 0, 512, -1L);
+    long[] wide = Arrays.copyOf(exact, 1025);
+
+    RoaringBitmap expected = new RoaringBitmap();
+    expected.append((char) 0, new BitmapContainer(exact, 512 * 64));
+    expected.append((char) 1, new BitmapContainer(exact, 512 * 64));
+    RoaringBitmap actual = new RoaringBitmap();
+    actual.append((char) 0, new BitmapContainer(wide, 512 * 64));
+    actual.append((char) 1, new BitmapContainer(wide, 512 * 64));
+
+    ByteBuffer expectedBuffer = ByteBuffer.allocate(expected.serializedSizeInBytes());
+    expected.serialize(expectedBuffer);
+    ByteBuffer actualBuffer = ByteBuffer.allocate(actual.serializedSizeInBytes());
+    actual.serialize(actualBuffer);
+    assertEquals(0, actualBuffer.remaining());
+    assertArrayEquals(expectedBuffer.array(), actualBuffer.array());
+
+    ByteArrayOutputStream stream = new ByteArrayOutputStream();
+    actual.serialize(new DataOutputStream(stream));
+    assertArrayEquals(expectedBuffer.array(), stream.toByteArray());
+  }
+
+  @Test
+  public void serializeRejectsShortArray() {
+    long[] bits = new long[1023];
+    Arrays.fill(bits, -1L);
+    BitmapContainer bc = new BitmapContainer(bits, 1023 * 64);
+    ByteBuffer buffer = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+    assertThrows(IndexOutOfBoundsException.class, () -> bc.writeArray(buffer));
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> bc.writeArray(new DataOutputStream(new ByteArrayOutputStream())));
+  }
+
+  @Test
+  public void validateChecksArrayLength() {
+    for (int length : new int[] {1023, 1024, 1025}) {
+      long[] bits = new long[length];
+      Arrays.fill(bits, 0, 512, -1L);
+      assertEquals(length == 1024, new BitmapContainer(bits, 512 * 64).validate());
+    }
   }
 }
