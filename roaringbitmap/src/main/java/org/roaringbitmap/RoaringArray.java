@@ -923,12 +923,27 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        values[pos] = other.or(values[pos], k);
+        values[pos] = other.or(withAllWords(values[pos]), k);
       } else {
         ++missing;
       }
     }
     insertMissing(other, missing);
+  }
+
+  /**
+   * Returns the container, or a copy with all the words if it is a bitmap container on an array of
+   * another length: the constructor accepts it, but the in-place operations can fail.
+   */
+  private static Container withAllWords(Container c) {
+    if (c instanceof BitmapContainer) {
+      final long[] words = ((BitmapContainer) c).bitmap;
+      if (words.length != BitmapContainer.MAX_CAPACITY / 64) {
+        return new BitmapContainer(
+            Arrays.copyOf(words, BitmapContainer.MAX_CAPACITY / 64), c.getCardinality());
+      }
+    }
+    return c;
   }
 
   /**
@@ -975,7 +990,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        Container c = values[pos];
+        Container c = withAllWords(values[pos]);
         if (c.isFull()) {
           c = other.getContainer(k);
         } else if (other.isBitmap(k) && c instanceof RunContainer) {
@@ -1014,7 +1029,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = next;
       }
       if (pos < size && keys[pos] == key) {
-        final Container c = values[pos].iandNot(other.getTemporaryContainer(k));
+        final Container c = withAllWords(values[pos]).iandNot(other.getTemporaryContainer(k));
         if (!c.isEmpty()) {
           keys[kept] = key;
           values[kept] = c;
@@ -1045,7 +1060,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        Container c = values[pos];
+        Container c = withAllWords(values[pos]);
         if (other.isBitmap(k) && !(c instanceof BitmapContainer)) {
           // the result cannot be stored in c, and it can be stored in the copy
           c = other.getContainer(k).ixor(c);
