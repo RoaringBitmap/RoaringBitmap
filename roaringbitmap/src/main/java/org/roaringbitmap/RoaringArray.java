@@ -923,7 +923,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        final Container c = values[pos];
+        final Container c = withAllWords(values[pos]);
         if (c.isFull()) {
           continue;
         }
@@ -938,6 +938,21 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
       }
     }
     insertMissing(other, missing);
+  }
+
+  /**
+   * Returns the container, or a copy with all the words if it is a bitmap container on an array of
+   * another length: the constructor accepts it, but the in-place operations can fail.
+   */
+  private static Container withAllWords(Container c) {
+    if (c instanceof BitmapContainer) {
+      final long[] words = ((BitmapContainer) c).bitmap;
+      if (words.length != BitmapContainer.MAX_CAPACITY / 64) {
+        return new BitmapContainer(
+            Arrays.copyOf(words, BitmapContainer.MAX_CAPACITY / 64), c.getCardinality());
+      }
+    }
+    return c;
   }
 
   /**
@@ -984,7 +999,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        Container c = values[pos];
+        Container c = withAllWords(values[pos]);
         if (c.isFull()) {
           c = other.getContainer(k);
         } else if (other.isBitmap(k) && c instanceof RunContainer) {

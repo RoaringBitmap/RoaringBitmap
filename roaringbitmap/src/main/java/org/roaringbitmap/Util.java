@@ -939,9 +939,9 @@ public final class Util {
       final int length2,
       final char[] buffer) {
     final int THRESHOLD = 25;
-    if (set1.length * THRESHOLD < set2.length) {
+    if (length1 * THRESHOLD < length2) {
       return unsignedOneSidedGallopingIntersect2by2(set1, length1, set2, length2, buffer);
-    } else if (set2.length * THRESHOLD < set1.length) {
+    } else if (length2 * THRESHOLD < length1) {
       return unsignedOneSidedGallopingIntersect2by2(set2, length2, set1, length1, buffer);
     } else {
       return unsignedLocalIntersect2by2(set1, length1, set2, length2, buffer);
