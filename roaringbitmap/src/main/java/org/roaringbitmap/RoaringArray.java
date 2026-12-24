@@ -1038,7 +1038,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = next;
       }
       if (pos < size && keys[pos] == key) {
-        final Container c = values[pos].iandNot(other.getTemporaryContainer(k));
+        final Container c = withAllWords(values[pos]).iandNot(other.getTemporaryContainer(k));
         if (!c.isEmpty()) {
           keys[kept] = key;
           values[kept] = c;
