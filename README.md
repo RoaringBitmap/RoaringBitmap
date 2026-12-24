@@ -600,13 +600,14 @@ without deserializing it first:
 ```Java
     ByteBuffer serialized = ...; // for example, a mapped file
     bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
-    bitmap.andPortable(serialized); // intersection
-    bitmap.andNotPortable(serialized); // difference
 ```
 
-As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap. The
-input is entirely checked before `bitmap` is modified, so you need not call `validate()`: if there
-is an exception, `bitmap` and the position are unchanged.
+Similarly, `andPortable` computes the intersection and `andNotPortable` the difference.
+
+As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap: to
+use the same serialized bitmap again, pass `serialized.duplicate()`. The input is entirely checked
+before `bitmap` is modified, so you need not call `validate()`: if there is an exception, `bitmap`
+and the position are unchanged.
 
 Range Bitmaps
 -------------
