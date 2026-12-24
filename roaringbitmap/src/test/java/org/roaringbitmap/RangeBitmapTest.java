@@ -4,6 +4,7 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.RangeBitmapTest.Distribution.EXP;
 import static org.roaringbitmap.RangeBitmapTest.Distribution.NORMAL;
@@ -412,6 +413,64 @@ public class RangeBitmapTest {
       assertEquals(first.lteCardinality(upper), second.lteCardinality(upper));
       assertEquals(first.gt(upper), second.gt(upper));
       assertEquals(first.gtCardinality(upper), second.gtCardinality(upper));
+    }
+  }
+
+  // https://github.com/RoaringBitmap/RoaringBitmap/issues/601
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 0xFFFF, 0x10001})
+  public void testAddAfterBuildRequiresClear(int size) {
+    RangeBitmap.Appender appender = RangeBitmap.appender(5_000);
+    LongStream.range(0, size).forEach(i -> appender.add(i % 5_000));
+    RangeBitmap first = appender.build();
+    assertThrows(IllegalStateException.class, () -> appender.add(3));
+    // the rejected value changes nothing
+    assertEquals(size, first.lteCardinality(5_000));
+    assertEquals(size, appender.build().lteCardinality(5_000));
+    appender.clear();
+    appender.add(3);
+    assertEquals(RoaringBitmap.bitmapOf(0), appender.build().lte(5_000));
+  }
+
+  @Test
+  public void testAddAfterSerializedSizeInBytesRequiresClear() {
+    RangeBitmap.Appender appender = RangeBitmap.appender(5_000);
+    appender.add(1);
+    appender.serializedSizeInBytes();
+    assertThrows(IllegalStateException.class, () -> appender.add(2));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 0x10000, 0x20000})
+  public void testAddAfterBuildAtBlockBoundary(int size) {
+    // there is no incomplete block of rows, so adding more values is allowed
+    RangeBitmap.Appender appender = RangeBitmap.appender(5_000);
+    LongStream.range(0, size).forEach(i -> appender.add(i % 5_000));
+    assertEquals(size, appender.build().lteCardinality(5_000));
+    LongStream.range(size, size + 10).forEach(i -> appender.add(i % 5_000));
+    RangeBitmap.Appender expected = RangeBitmap.appender(5_000);
+    LongStream.range(0, size + 10).forEach(i -> expected.add(i % 5_000));
+    assertSameAnswers(expected.build(), appender.build());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 1_000, 0x10001})
+  public void testClearDiscardsValuesNotYetBuilt(int size) {
+    RangeBitmap.Appender appender = RangeBitmap.appender(5_000);
+    LongStream.range(0, size).forEach(i -> appender.add(i % 5_000));
+    appender.clear();
+    assertEquals(0, appender.build().lteCardinality(5_000));
+    LongStream.range(0, size).forEach(i -> appender.add(5_000 - i % 5_000));
+    RangeBitmap.Appender expected = RangeBitmap.appender(5_000);
+    LongStream.range(0, size).forEach(i -> expected.add(5_000 - i % 5_000));
+    assertSameAnswers(expected.build(), appender.build());
+  }
+
+  private static void assertSameAnswers(RangeBitmap expected, RangeBitmap actual) {
+    for (long threshold : new long[] {0, 1, 3, 9, 100, 2_500, 4_999, 5_000}) {
+      assertEquals(expected.lte(threshold), actual.lte(threshold));
+      assertEquals(expected.gt(threshold), actual.gt(threshold));
+      assertEquals(expected.eq(threshold), actual.eq(threshold));
     }
   }
 
