@@ -276,7 +276,9 @@ public final class SerializedContainers {
     }
     if (isBitmap(k) && !(c instanceof BitmapContainer)) {
       // the result cannot be stored in c, and it can be stored in the copy
-      return getContainer(k).ior(c);
+      final Container union = getContainer(k).ior(c);
+      // unlike the other unions, ior with an array does not convert a full result
+      return union.isFull() ? RunContainer.full() : union;
     }
     return c.ior(getTemporaryContainer(k));
   }
