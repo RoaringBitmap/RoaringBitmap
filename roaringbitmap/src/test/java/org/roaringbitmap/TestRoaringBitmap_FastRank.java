@@ -752,13 +752,13 @@ public class TestRoaringBitmap_FastRank {
     assertEquals(-1, fast.select(-1));
   }
 
-  // Written by a version in which the class had no explicit serialVersionUID.
+  // Written by RoaringBitmap 1.7.2, where the class had no explicit serialVersionUID.
   @Test
   public void readObjectOfEarlierVersion() throws IOException, ClassNotFoundException {
     String serialized =
-        "rO0ABXNyACdvcmcucm9hcmluZ2JpdG1hcC5GYXN0UmFua1JvYXJpbmdCaXRtYXBbL7CZDuJ4EQwAAHhyAB9vcmcu"
-            + "cm9hcmluZ2JpdG1hcC5Sb2FyaW5nQml0bWFwAAAAAAAAAAYMAAB4cHcgOjAAAAIAAAAAAAIAAQAAABgA"
-            + "AAAeAAAAAQACAAMAoIZ4";
+        "rO0ABXNyACdvcmcucm9hcmluZ2JpdG1hcC5GYXN0UmFua1JvYXJpbmdCaXRtYXALptGrL4s4dwwAAHhyAB9vcm"
+            + "cucm9hcmluZ2JpdG1hcC5Sb2FyaW5nQml0bWFwAAAAAAAAAAYMAAB4cHcgOjAAAAIAAAAAAAIAAQAAAB"
+            + "gAAAAeAAAAAQACAAMAoIZ4";
     try (ObjectInputStream in =
         new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(serialized)))) {
       FastRankRoaringBitmap bitmap = (FastRankRoaringBitmap) in.readObject();
