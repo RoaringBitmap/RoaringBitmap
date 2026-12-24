@@ -1802,6 +1802,35 @@ public class TestRoaringBitmap {
     assertTrue(validate(rbc, ac3));
   }
 
+  // Flipping in place must insert and remove containers in the middle of the bitmap, and agree with
+  // the static method.
+  @Test
+  public void flipInPlaceInsertAndRemove() {
+    final long k = 1L << 16;
+    final long[] bounds = {
+      0, 1, 2 * k, 2 * k + 5, 3 * k, 5 * k - 1, 5 * k, 7 * k + 100, 9 * k + 1, 10 * k, 12 * k, k * k
+    };
+    final MutableRoaringBitmap rb = new MutableRoaringBitmap();
+    rb.add(2 * k, 5 * k); // full containers
+    rb.add(9 * k, 10 * k);
+    for (long v : new long[] {7, 7 * k, 7 * k + 200, 11 * k, k * k - 1}) {
+      rb.add((int) v);
+    }
+    final MutableRoaringBitmap saved = rb.clone();
+    for (int i = 0; i < bounds.length - 1; i++) {
+      for (int j = i; j < bounds.length; j++) {
+        final MutableRoaringBitmap flipped = rb.clone();
+        flipped.flip(bounds[i], bounds[j]);
+        assertTrue(flipped.validate());
+        assertEquals(MutableRoaringBitmap.flip(rb, bounds[i], bounds[j]), flipped);
+        flipped.flip(bounds[i], bounds[j]);
+        assertTrue(flipped.validate());
+        assertEquals(saved, flipped);
+        assertEquals(saved, rb);
+      }
+    }
+  }
+
   @Test
   public void flipTest1() {
     final MutableRoaringBitmap rb = new MutableRoaringBitmap();

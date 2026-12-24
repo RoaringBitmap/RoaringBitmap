@@ -891,6 +891,17 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
     deserialize(in);
   }
 
+  /**
+   * Shifts the entries from index i onward by n positions. It leaves n stale entries at index i: the
+   * caller must overwrite them or remove them with removeIndexRange.
+   */
+  void openGap(int i, int n) {
+    extendArray(n);
+    System.arraycopy(keys, i, keys, i + n, size - i);
+    System.arraycopy(values, i, values, i + n, size - i);
+    size += n;
+  }
+
   void removeAtIndex(int i) {
     System.arraycopy(keys, i + 1, keys, i, size - i - 1);
     keys[size - 1] = 0;

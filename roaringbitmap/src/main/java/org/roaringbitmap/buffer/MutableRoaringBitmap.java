@@ -1277,28 +1277,44 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
     final int hbLast = (BufferUtil.highbits(rangeEnd - 1));
     final int lbLast = (BufferUtil.lowbits(rangeEnd - 1));
 
+    // Inserting or removing one key at a time would shift the rest of the arrays each time.
+    // Instead, open a gap at dst for all the missing keys at once, and close what is left of it at
+    // the end. Containers are read at src and written at dst, and dst cannot overtake src.
+    final MutableRoaringArray array = getMappeableRoaringArray();
+    int dst = array.advanceUntil((char) hbStart, -1);
+    int last = array.advanceUntil((char) hbLast, dst - 1);
+    if (last < array.size && array.keys[last] == hbLast) {
+      last++;
+    }
+    final int missing = hbLast - hbStart + 1 - (last - dst);
+    if (missing > 0) {
+      array.openGap(dst, missing);
+    }
+    int src = dst + missing;
+    last += missing;
+
     for (int hb = hbStart; hb <= hbLast; ++hb) {
       // first container may contain partial range
       final int containerStart = (hb == hbStart) ? lbStart : 0;
       // last container may contain partial range
       final int containerLast = (hb == hbLast) ? lbLast : BufferUtil.maxLowBitAsInteger();
-      final int i = highLowContainer.getIndex((char) hb);
 
-      if (i >= 0) {
-        final MappeableContainer c =
-            highLowContainer.getContainerAtIndex(i).inot(containerStart, containerLast + 1);
-        if (!c.isEmpty()) {
-          getMappeableRoaringArray().setContainerAtIndex(i, c);
-        } else {
-          getMappeableRoaringArray().removeAtIndex(i);
+      final MappeableContainer c;
+      if (src < last && array.keys[src] == hb) {
+        c = array.values[src].inot(containerStart, containerLast + 1);
+        src++;
+        if (c.isEmpty()) {
+          continue;
         }
       } else {
-        getMappeableRoaringArray()
-            .insertNewKeyValueAt(
-                -i - 1,
-                (char) hb,
-                MappeableContainer.rangeOfOnes(containerStart, containerLast + 1));
+        c = MappeableContainer.rangeOfOnes(containerStart, containerLast + 1);
       }
+      array.keys[dst] = (char) hb;
+      array.values[dst] = c;
+      dst++;
+    }
+    if (dst < src) {
+      array.removeIndexRange(dst, src);
     }
   }
 
