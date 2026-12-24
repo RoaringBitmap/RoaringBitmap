@@ -999,7 +999,7 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
         pos = advanceUntil(key, pos);
       }
       if (pos < size && keys[pos] == key) {
-        Container c = values[pos];
+        Container c = withAllWords(values[pos]);
         if (c.isFull()) {
           c = other.getContainer(k);
         } else if (other.isBitmap(k) && c instanceof RunContainer) {
