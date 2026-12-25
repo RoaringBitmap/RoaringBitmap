@@ -58,10 +58,13 @@ public final class Util {
   }
 
   private static Container[] addOffsetArray(ArrayContainer source, char offsets) {
+    if (source.isEmpty()) {
+      return new Container[] {new ArrayContainer(), new ArrayContainer()};
+    }
     int splitIndex;
     if (source.first() + offsets > 0xFFFF) {
       splitIndex = 0;
-    } else if (source.last() + offsets < 0xFFFF) {
+    } else if (source.last() + offsets <= 0xFFFF) {
       splitIndex = source.cardinality;
     } else {
       splitIndex =
@@ -95,28 +98,92 @@ public final class Util {
     return new Container[] {low, high};
   }
 
-  private static Container[] addOffsetBitmap(BitmapContainer source, char offsets) {
-    BitmapContainer c = source;
-    BitmapContainer low = new BitmapContainer();
-    BitmapContainer high = new BitmapContainer();
-    low.cardinality = -1;
-    high.cardinality = -1;
-    final int b = (int) offsets >>> 6;
-    final int i = (int) offsets % 64;
-    if (i == 0) {
-      System.arraycopy(c.bitmap, 0, low.bitmap, b, 1024 - b);
-      System.arraycopy(c.bitmap, 1024 - b, high.bitmap, 0, b);
+  private static Container[] addOffsetBitmap(BitmapContainer c, char offsets) {
+    int split = BitmapContainer.MAX_CAPACITY - offsets;
+    int lowCard;
+    int highCard;
+    if (c.cardinality < 0) {
+      lowCard = cardinalityInBitmapRange(c.bitmap, 0, split);
+      highCard = cardinalityInBitmapRange(c.bitmap, split, BitmapContainer.MAX_CAPACITY);
+    } else if (offsets <= (BitmapContainer.MAX_CAPACITY >>> 1)) {
+      highCard = cardinalityInBitmapRange(c.bitmap, split, BitmapContainer.MAX_CAPACITY);
+      lowCard = c.cardinality - highCard;
     } else {
-      low.bitmap[b] = c.bitmap[0] << i;
-      for (int k = 1; k < 1024 - b; k++) {
-        low.bitmap[b + k] = (c.bitmap[k] << i) | (c.bitmap[k - 1] >>> (64 - i));
-      }
-      for (int k = 1024 - b; k < 1024; k++) {
-        high.bitmap[k - (1024 - b)] = (c.bitmap[k] << i) | (c.bitmap[k - 1] >>> (64 - i));
-      }
-      high.bitmap[b] = c.bitmap[1024 - 1] >>> (64 - i);
+      lowCard = cardinalityInBitmapRange(c.bitmap, 0, split);
+      highCard = c.cardinality - lowCard;
     }
-    return new Container[] {low.repairAfterLazy(), high.repairAfterLazy()};
+    final int b = offsets >>> 6;
+    final int i = offsets & 63;
+    return new Container[] {
+      shiftBitmapLow(c.bitmap, offsets, b, i, split, lowCard),
+      shiftBitmapHigh(c.bitmap, offsets, b, i, split, highCard)
+    };
+  }
+
+  private static Container shiftBitmapLow(
+      long[] src, char offsets, int b, int i, int split, int card) {
+    if (card == 0) {
+      return new ArrayContainer();
+    }
+    if (card == BitmapContainer.MAX_CAPACITY) {
+      return RunContainer.full();
+    }
+    if (card <= ArrayContainer.DEFAULT_MAX_SIZE) {
+      return extractShiftedBitmap(src, 0, split, offsets, card);
+    }
+    long[] dst = new long[1024];
+    if (i == 0) {
+      System.arraycopy(src, 0, dst, b, 1024 - b);
+    } else {
+      dst[b] = src[0] << i;
+      for (int k = 1; k < 1024 - b; k++) {
+        dst[b + k] = (src[k] << i) | (src[k - 1] >>> (64 - i));
+      }
+    }
+    return new BitmapContainer(dst, card);
+  }
+
+  private static Container shiftBitmapHigh(
+      long[] src, char offsets, int b, int i, int split, int card) {
+    if (card == 0) {
+      return new ArrayContainer();
+    }
+    if (card <= ArrayContainer.DEFAULT_MAX_SIZE) {
+      return extractShiftedBitmap(src, split, BitmapContainer.MAX_CAPACITY, offsets, card);
+    }
+    long[] dst = new long[1024];
+    if (i == 0) {
+      System.arraycopy(src, 1024 - b, dst, 0, b);
+    } else {
+      for (int k = 1024 - b; k < 1024; k++) {
+        dst[k - (1024 - b)] = (src[k] << i) | (src[k - 1] >>> (64 - i));
+      }
+      dst[b] = src[1023] >>> (64 - i);
+    }
+    return new BitmapContainer(dst, card);
+  }
+
+  private static ArrayContainer extractShiftedBitmap(
+      long[] bitmap, int startBit, int endBit, char offsets, int card) {
+    char[] content = new char[card];
+    int pos = 0;
+    int firstWord = startBit >>> 6;
+    int lastWord = (endBit - 1) >>> 6;
+    for (int w = firstWord; w <= lastWord; w++) {
+      long word = bitmap[w];
+      if (w == firstWord) {
+        word &= ~0L << startBit;
+      }
+      if (w == lastWord) {
+        word &= ~0L >>> -endBit;
+      }
+      int base = (w << 6) + offsets;
+      while (word != 0) {
+        content[pos++] = (char) (base + numberOfTrailingZeros(word));
+        word &= word - 1;
+      }
+    }
+    return new ArrayContainer(content);
   }
 
   private static Container[] addOffsetRun(RunContainer source, char offsets) {
