@@ -123,4 +123,9 @@ final class SerializedBuckets {
   Container and(Container c) {
     return bucket.containers.and(c, k);
   }
+
+  /** Computes the difference between c, which may be modified, and the container. */
+  Container andNot(Container c) {
+    return bucket.containers.andNot(c, k);
+  }
 }

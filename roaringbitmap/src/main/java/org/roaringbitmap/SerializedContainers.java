@@ -302,6 +302,17 @@ public final class SerializedContainers {
   }
 
   /**
+   * Computes the difference between a container and one of the serialized containers.
+   *
+   * @param c a container, which may be modified
+   * @param k index of the serialized container
+   * @return the difference: c or a new container, which the caller owns
+   */
+  public Container andNot(Container c, int k) {
+    return c.iandNot(getTemporaryContainer(k));
+  }
+
+  /**
    * Returns a new container, which the caller owns.
    *
    * @param k index of the container
