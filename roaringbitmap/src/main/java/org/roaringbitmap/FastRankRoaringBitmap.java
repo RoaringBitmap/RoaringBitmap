@@ -119,6 +119,12 @@ public class FastRankRoaringBitmap extends RoaringBitmap {
     super.andNot(x2);
   }
 
+  @Override
+  public void andNot(ByteBuffer serialized) throws IOException {
+    resetCache();
+    super.andNot(serialized);
+  }
+
   @Deprecated
   @Override
   public void remove(int rangeStart, int rangeEnd) {

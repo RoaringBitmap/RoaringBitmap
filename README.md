@@ -259,6 +259,7 @@ You can combine a bitmap with a serialized bitmap in place, without deserializin
     ByteBuffer serialized = ...; // for example, a mapped file
     rb.or(serialized); // union: throws an IOException if the input is not a valid bitmap
     rb.and(serialized); // intersection
+    rb.andNot(serialized); // difference
 ```
 
 The input is entirely checked before `rb` is modified, so you need not call `validate()`, even when
