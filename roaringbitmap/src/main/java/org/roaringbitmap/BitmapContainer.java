@@ -113,7 +113,7 @@ public final class BitmapContainer extends Container implements Cloneable {
   /**
    * Create a new container, no copy is made.
    *
-   * @param newBitmap content
+   * @param newBitmap content, should have a length of 1024
    * @param newCardinality desired cardinality.
    */
   public BitmapContainer(long[] newBitmap, int newCardinality) {
@@ -279,6 +279,9 @@ public final class BitmapContainer extends Container implements Cloneable {
   @Override
   public Boolean validate() {
     if (cardinality <= ArrayContainer.DEFAULT_MAX_SIZE) {
+      return false;
+    }
+    if (bitmap.length != MAX_CAPACITY_LONG) {
       return false;
     }
     int computed_cardinality = 0;
@@ -1388,8 +1391,9 @@ public final class BitmapContainer extends Container implements Cloneable {
   @Override
   public void serialize(DataOutput out) throws IOException {
     // little endian
-    for (long w : bitmap) {
-      out.writeLong(Long.reverseBytes(w));
+    // The format wants exactly MAX_CAPACITY_LONG words, whatever the length of the array.
+    for (int k = 0; k < MAX_CAPACITY_LONG; ++k) {
+      out.writeLong(Long.reverseBytes(bitmap[k]));
     }
   }
 
@@ -1458,9 +1462,9 @@ public final class BitmapContainer extends Container implements Cloneable {
   public void writeArray(ByteBuffer buffer) {
     assert buffer.order() == ByteOrder.LITTLE_ENDIAN;
     LongBuffer buf = buffer.asLongBuffer();
-    buf.put(bitmap);
-    int bytesWritten = bitmap.length * 8;
-    buffer.position(buffer.position() + bytesWritten);
+    // The format wants exactly MAX_CAPACITY_LONG words, whatever the length of the array.
+    buf.put(bitmap, 0, MAX_CAPACITY_LONG);
+    buffer.position(buffer.position() + MAX_CAPACITY_BYTE);
   }
 
   @Override
