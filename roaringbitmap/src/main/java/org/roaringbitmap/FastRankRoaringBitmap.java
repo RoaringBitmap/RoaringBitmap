@@ -23,6 +23,10 @@ import java.util.Arrays;
  *
  */
 public class FastRankRoaringBitmap extends RoaringBitmap {
+  // The default id of this class in RoaringBitmap 1.6.31 to 1.7.2: objects serialized by these
+  // versions can still be read.
+  private static final long serialVersionUID = 839588913718442103L;
+
   // The cache of cardinalities: it maps the index of the underlying bucket to the cumulated
   // cardinalities (i.e. the sum of current bucket cardinalities plus all previous bucklet
   // cardinalities). It is a long[] because the total cardinality can reach 2^32.
@@ -144,6 +148,12 @@ public class FastRankRoaringBitmap extends RoaringBitmap {
   public void or(RoaringBitmap x2) {
     resetCache();
     super.or(x2);
+  }
+
+  @Override
+  public void or(ByteBuffer serialized) throws IOException {
+    resetCache();
+    super.or(serialized);
   }
 
   @Override

@@ -9,6 +9,9 @@ import static org.roaringbitmap.Util.toUnsignedLong;
 import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
@@ -647,5 +650,77 @@ public class Fuzzer {
               RoaringBitmap workShy = FastAggregation.and(bitmaps);
               assertEquals(naive, workShy);
             });
+  }
+
+  @FunctionalInterface
+  interface SerializedOperation {
+    void apply(RoaringBitmap bitmap, ByteBuffer serialized) throws IOException;
+  }
+
+  private static byte[] serialize(RoaringBitmap bitmap) {
+    ByteBuffer buffer = ByteBuffer.allocate(bitmap.serializedSizeInBytes());
+    bitmap.serialize(buffer);
+    return buffer.array();
+  }
+
+  private static RoaringBitmap applySerialized(
+      SerializedOperation operation, RoaringBitmap l, RoaringBitmap r) {
+    RoaringBitmap result = l.clone();
+    try {
+      operation.apply(result, ByteBuffer.wrap(serialize(r)));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return result;
+  }
+
+  /**
+   * Applies the operation to a serialized bitmap with a few changed bits: it must be accepted if
+   * and only if it is valid once deserialized, and the bitmap must be unchanged otherwise.
+   */
+  private static boolean handlesCorruption(
+      SerializedOperation operation,
+      BiFunction<RoaringBitmap, RoaringBitmap, RoaringBitmap> expected,
+      RoaringBitmap l,
+      RoaringBitmap r) {
+    byte[] bytes = serialize(r);
+    ThreadLocalRandom random = ThreadLocalRandom.current();
+    // the headers are small: target them half of the time
+    int bound = random.nextBoolean() ? bytes.length : Math.min(bytes.length, 64);
+    for (int i = random.nextInt(1, 4); i > 0; --i) {
+      bytes[random.nextInt(bound)] ^= (byte) (1 << random.nextInt(8));
+    }
+    RoaringBitmap deserialized = new RoaringBitmap();
+    boolean valid;
+    try {
+      deserialized.deserialize(ByteBuffer.wrap(bytes));
+      valid = deserialized.validate();
+    } catch (IOException | RuntimeException e) {
+      valid = false;
+    }
+    RoaringBitmap result = l.clone();
+    try {
+      operation.apply(result, ByteBuffer.wrap(bytes));
+    } catch (IOException e) {
+      return !valid && result.equals(l);
+    }
+    return valid && result.validate() && result.equals(expected.apply(l, deserialized));
+  }
+
+  @Test
+  public void orSerializedInvariance() {
+    verifyInvariance(
+        "orSerializedInvariance",
+        (l, r) -> RoaringBitmap.or(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::or, l, r));
+  }
+
+  @Test
+  public void orCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "orCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) -> handlesCorruption(RoaringBitmap::or, (a, b) -> RoaringBitmap.or(a, b), l, r));
   }
 }

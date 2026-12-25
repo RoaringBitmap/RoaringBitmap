@@ -2631,6 +2631,38 @@ public class RoaringBitmap
   }
 
   /**
+   * In-place bitwise OR (union) operation with a serialized bitmap, without deserializing it into
+   * a RoaringBitmap. The current bitmap is modified.
+   * See format specification at https://github.com/RoaringBitmap/RoaringFormatSpec
+   *
+   * The serialized bitmap starts at the position of the ByteBuffer. As with
+   * {@link #deserialize(ByteBuffer)}, limit() need not indicate the end of the serialized data,
+   * and the byte order of the ByteBuffer does not matter. The content, position, limit and byte
+   * order of the ByteBuffer are unchanged, and the current bitmap keeps no reference to it.
+   *
+   * The input may come from an untrusted source: it is entirely checked before the current bitmap
+   * is modified, and there is no need to call {@link #validate()}. The inputs that are accepted
+   * are those for which {@link #deserialize(ByteBuffer)} succeeds and {@link #validate()} returns
+   * true; as with these methods, the offset table and the cardinality given in the header for a
+   * run container are ignored. The content of the ByteBuffer must not change during the call.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void or(ByteBuffer serialized) throws IOException {
+    highLowContainer.or(openSerialized(serialized));
+  }
+
+  private static SerializedContainers openSerialized(ByteBuffer serialized) throws IOException {
+    try {
+      return new SerializedContainers(serialized);
+    } catch (InvalidRoaringFormat invalid) {
+      throw invalid.toIOException(); // we convert it to an IOException
+    }
+  }
+
+  /**
    * Computes OR between input bitmaps in the given range, from rangeStart (inclusive) to rangeEnd
    * (exclusive)
    *
