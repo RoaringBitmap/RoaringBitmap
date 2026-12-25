@@ -602,9 +602,12 @@ without deserializing it first:
     bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
 ```
 
-As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap. The
-input is entirely checked before `bitmap` is modified, so you need not call `validate()`: if there
-is an exception, `bitmap` and the position are unchanged.
+Similarly, `andPortable` computes the intersection.
+
+As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap: to
+use the same serialized bitmap again, pass `serialized.duplicate()`. The input is entirely checked
+before `bitmap` is modified, so you need not call `validate()`: if there is an exception, `bitmap`
+and the position are unchanged.
 
 Range Bitmaps
 -------------

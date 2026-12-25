@@ -118,4 +118,9 @@ final class SerializedBuckets {
   Container or(Container c) {
     return bucket.containers.or(c, k);
   }
+
+  /** Computes the intersection of c, which may be modified, with the container. */
+  Container and(Container c) {
+    return bucket.containers.and(c, k);
+  }
 }
