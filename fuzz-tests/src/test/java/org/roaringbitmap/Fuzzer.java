@@ -6,9 +6,13 @@ import static org.roaringbitmap.RandomisedTestData.ITERATIONS;
 import static org.roaringbitmap.RandomisedTestData.randomBitmap;
 import static org.roaringbitmap.Util.toUnsignedLong;
 
+import org.roaringbitmap.longlong.Roaring64Bitmap;
+
 import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
@@ -16,6 +20,7 @@ import java.util.BitSet;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -774,5 +779,81 @@ public class Fuzzer {
         (l, r) -> true,
         1 << 4,
         (l, r) -> handlesCorruption(RoaringBitmap::xor, (a, b) -> RoaringBitmap.xor(a, b), l, r));
+  }
+
+  @FunctionalInterface
+  interface PortableOperation {
+    void apply(Roaring64Bitmap bitmap, ByteBuffer serialized) throws IOException;
+  }
+
+  /** The containers of the bitmap, in 64-bit buckets of 32 keys. */
+  private static Roaring64Bitmap to64(RoaringBitmap bitmap) {
+    Roaring64Bitmap result = new Roaring64Bitmap();
+    ContainerPointer pointer = bitmap.getContainerPointer();
+    while (pointer.getContainer() != null) {
+      long high = ((long) (pointer.key() >>> 5) << 32) | ((pointer.key() & 31) << 16);
+      RoaringBitmap container = new RoaringBitmap();
+      container.append((char) 0, pointer.getContainer());
+      container.forEach((IntConsumer) low -> result.addLong(high | low));
+      pointer.advance();
+    }
+    result.runOptimize();
+    return result;
+  }
+
+  private static byte[] serializePortable(Roaring64Bitmap bitmap) {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try {
+      bitmap.serializePortable(new DataOutputStream(bytes));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return bytes.toByteArray();
+  }
+
+  /** As handlesCorruption, for the portable 64-bit format; the bits change half of the time. */
+  private static boolean handlesPortable(
+      PortableOperation operation,
+      BinaryOperator<Roaring64Bitmap> expected,
+      RoaringBitmap l,
+      RoaringBitmap r) {
+    Roaring64Bitmap left = to64(l);
+    byte[] bytes = serializePortable(to64(r));
+    ThreadLocalRandom random = ThreadLocalRandom.current();
+    // the headers are small: target the first ones half of the time
+    int bound = random.nextBoolean() ? bytes.length : Math.min(bytes.length, 64);
+    for (int i = random.nextBoolean() ? 0 : random.nextInt(1, 4); i > 0; --i) {
+      bytes[random.nextInt(bound)] ^= (byte) (1 << random.nextInt(8));
+    }
+    Roaring64Bitmap deserialized = new Roaring64Bitmap();
+    ByteBuffer reference = ByteBuffer.wrap(bytes);
+    boolean valid;
+    try {
+      deserialized.deserializePortable(reference);
+      valid = deserialized.validate();
+    } catch (IOException | RuntimeException e) {
+      valid = false;
+    }
+    Roaring64Bitmap result = left.clone();
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    try {
+      operation.apply(result, buffer);
+    } catch (IOException e) {
+      return !valid && buffer.position() == 0 && result.equals(left);
+    }
+    return valid
+        && buffer.position() == reference.position()
+        && result.validate()
+        && result.equals(expected.apply(left, deserialized));
+  }
+
+  @Test
+  public void orPortableInvariance() {
+    verifyInvariance(
+        "orPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(Roaring64Bitmap::orPortable, (a, b) -> Roaring64Bitmap.or(a, b), l, r));
   }
 }
