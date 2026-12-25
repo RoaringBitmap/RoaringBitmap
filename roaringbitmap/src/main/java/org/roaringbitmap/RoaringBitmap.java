@@ -2654,6 +2654,21 @@ public class RoaringBitmap
     highLowContainer.or(openSerialized(serialized));
   }
 
+  /**
+   * In-place bitwise AND (intersection) operation with a serialized bitmap, without
+   * deserializing it into a RoaringBitmap. The current bitmap is modified.
+   *
+   * The ByteBuffer is used, checked and left unchanged as with {@link #or(ByteBuffer)}: the
+   * input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void and(ByteBuffer serialized) throws IOException {
+    highLowContainer.and(openSerialized(serialized));
+  }
+
   private static SerializedContainers openSerialized(ByteBuffer serialized) throws IOException {
     try {
       return new SerializedContainers(serialized);
