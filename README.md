@@ -260,6 +260,7 @@ You can combine a bitmap with a serialized bitmap in place, without deserializin
     rb.or(serialized); // union: throws an IOException if the input is not a valid bitmap
     rb.and(serialized); // intersection
     rb.andNot(serialized); // difference
+    rb.xor(serialized); // symmetric difference
 ```
 
 The input is entirely checked before `rb` is modified, so you need not call `validate()`, even when

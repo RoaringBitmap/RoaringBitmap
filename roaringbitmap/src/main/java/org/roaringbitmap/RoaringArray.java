@@ -1070,6 +1070,57 @@ public final class RoaringArray implements Cloneable, Externalizable, Appendable
   }
 
   /**
+   * In-place symmetric difference with a serialized bitmap.
+   *
+   * @param other containers of the serialized bitmap
+   */
+  void xor(SerializedContainers other) {
+    // first the keys that both have: the keys of this array do not change
+    int missing = 0;
+    int emptied = 0;
+    int pos = 0;
+    for (int k = 0; k < other.size(); ++k) {
+      final char key = other.getKey(k);
+      if (pos < size && keys[pos] < key) {
+        pos = advanceUntil(key, pos);
+      }
+      if (pos < size && keys[pos] == key) {
+        Container c = withAllWords(values[pos]);
+        if (other.isBitmap(k) && !(c instanceof BitmapContainer)) {
+          // the result cannot be stored in c, and it can be stored in the copy
+          c = other.getContainer(k).ixor(c);
+        } else {
+          c = c.ixor(other.getTemporaryContainer(k));
+        }
+        if (c.isEmpty()) {
+          values[pos] = null; // removed below
+          ++emptied;
+        } else {
+          values[pos] = c;
+        }
+      } else {
+        ++missing;
+      }
+    }
+    insertMissing(other, missing);
+    if (emptied > 0) {
+      removeNulls();
+    }
+  }
+
+  private void removeNulls() {
+    int kept = 0;
+    for (int k = 0; k < size; ++k) {
+      if (values[k] != null) {
+        keys[kept] = keys[k];
+        values[kept] = values[k];
+        ++kept;
+      }
+    }
+    resize(kept);
+  }
+
+  /**
    * Finishes an in-place union/xor/lazy-union ({@code op}) once the receiver's structure must
    * change, merging both suffixes into fresh arrays in one pass. Avoids the per-key insert/remove
    * shift, which is quadratic when keys are interleaved.

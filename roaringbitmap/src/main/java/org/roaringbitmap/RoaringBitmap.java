@@ -2684,6 +2684,21 @@ public class RoaringBitmap
     highLowContainer.andNot(openSerialized(serialized));
   }
 
+  /**
+   * In-place bitwise XOR (symmetric difference) operation with a serialized bitmap, without
+   * deserializing it into a RoaringBitmap. The current bitmap is modified.
+   *
+   * The ByteBuffer is used, checked and left unchanged as with {@link #or(ByteBuffer)}: the
+   * input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void xor(ByteBuffer serialized) throws IOException {
+    highLowContainer.xor(openSerialized(serialized));
+  }
+
   private static SerializedContainers openSerialized(ByteBuffer serialized) throws IOException {
     try {
       return new SerializedContainers(serialized);

@@ -758,4 +758,21 @@ public class Fuzzer {
         (l, r) ->
             handlesCorruption(RoaringBitmap::andNot, (a, b) -> RoaringBitmap.andNot(a, b), l, r));
   }
+
+  @Test
+  public void xorSerializedInvariance() {
+    verifyInvariance(
+        "xorSerializedInvariance",
+        (l, r) -> RoaringBitmap.xor(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::xor, l, r));
+  }
+
+  @Test
+  public void xorCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "xorCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) -> handlesCorruption(RoaringBitmap::xor, (a, b) -> RoaringBitmap.xor(a, b), l, r));
+  }
 }

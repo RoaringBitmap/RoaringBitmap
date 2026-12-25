@@ -57,6 +57,17 @@ public class TestSerializedOperations {
       RoaringBitmap expected(RoaringBitmap x1, RoaringBitmap x2) {
         return RoaringBitmap.andNot(x1, x2);
       }
+    },
+    XOR {
+      @Override
+      void inPlace(RoaringBitmap x1, ByteBuffer x2) throws IOException {
+        x1.xor(x2);
+      }
+
+      @Override
+      RoaringBitmap expected(RoaringBitmap x1, RoaringBitmap x2) {
+        return RoaringBitmap.xor(x1, x2);
+      }
     };
 
     abstract void inPlace(RoaringBitmap x1, ByteBuffer x2) throws IOException;
