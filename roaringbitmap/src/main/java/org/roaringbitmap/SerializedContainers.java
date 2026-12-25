@@ -259,7 +259,7 @@ public final class SerializedContainers {
     return runFlagsOffset >= 0 && (buffer.get(runFlagsOffset + k / 8) & (1 << (k % 8))) != 0;
   }
 
-  boolean isBitmap(int k) {
+  private boolean isBitmap(int k) {
     return !isRun(k) && getCardinality(k) > ArrayContainer.DEFAULT_MAX_SIZE;
   }
 
@@ -313,6 +313,21 @@ public final class SerializedContainers {
   }
 
   /**
+   * Computes the symmetric difference between a container and one of the serialized containers.
+   *
+   * @param c a container, which may be modified
+   * @param k index of the serialized container
+   * @return the symmetric difference: c or a new container, which the caller owns
+   */
+  public Container xor(Container c, int k) {
+    if (isBitmap(k) && !(c instanceof BitmapContainer)) {
+      // the result cannot be stored in c, and it can be stored in the copy
+      return getContainer(k).ixor(c);
+    }
+    return c.ixor(getTemporaryContainer(k));
+  }
+
+  /**
    * Returns a new container, which the caller owns.
    *
    * @param k index of the container
@@ -338,7 +353,7 @@ public final class SerializedContainers {
    * @param k index of the container
    * @return the container
    */
-  Container getTemporaryContainer(int k) {
+  private Container getTemporaryContainer(int k) {
     final int offset = offsets[k];
     if (isRun(k)) {
       final int nbrruns = buffer.getChar(offset - 2);

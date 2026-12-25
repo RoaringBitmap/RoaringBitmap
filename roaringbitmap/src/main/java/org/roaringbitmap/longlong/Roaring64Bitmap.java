@@ -555,6 +555,36 @@ public class Roaring64Bitmap implements Externalizable, LongBitmapDataProvider {
   }
 
   /**
+   * In-place bitwise XOR (symmetric difference) operation with a bitmap serialized in the portable
+   * 64-bit format, without deserializing it into a Roaring64Bitmap. The current bitmap is modified.
+   *
+   * <p>The buffer is used and checked, and its position moved, as with
+   * {@link #orPortable(ByteBuffer)}: the input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void xorPortable(ByteBuffer serialized) throws IOException {
+    SerializedBuckets other = new SerializedBuckets(serialized);
+    while (other.next()) {
+      long high = other.getHigh();
+      ContainerWithIndex containerWithIdx = highLowContainer.searchContainer(high);
+      if (containerWithIdx == null) {
+        highLowContainer.put(LongUtils.highPart(high), other.getContainer());
+      } else {
+        Container freshContainer = other.xor(containerWithIdx.getContainer());
+        if (freshContainer.isEmpty()) {
+          highLowContainer.remove(LongUtils.highPart(high));
+        } else {
+          highLowContainer.replaceContainer(containerWithIdx.getContainerIdx(), freshContainer);
+        }
+      }
+    }
+    serialized.position(serialized.position() + other.serializedSize());
+  }
+
+  /**
    * Bitwise XOR (symmetric difference) operation. The provided bitmaps are *not* modified. This
    * operation is thread-safe as long as the provided bitmaps remain unchanged.
    *

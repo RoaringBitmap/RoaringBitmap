@@ -66,6 +66,17 @@ public class TestPortableOperations {
       Roaring64Bitmap expected(Roaring64Bitmap x1, Roaring64Bitmap x2) {
         return Roaring64Bitmap.andNot(x1, x2);
       }
+    },
+    XOR {
+      @Override
+      void inPlace(Roaring64Bitmap x1, ByteBuffer x2) throws IOException {
+        x1.xorPortable(x2);
+      }
+
+      @Override
+      Roaring64Bitmap expected(Roaring64Bitmap x1, Roaring64Bitmap x2) {
+        return Roaring64Bitmap.xor(x1, x2);
+      }
     };
 
     abstract void inPlace(Roaring64Bitmap x1, ByteBuffer x2) throws IOException;
