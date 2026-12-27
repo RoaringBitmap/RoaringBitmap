@@ -4,10 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       bumpType:
-        description: 'Bump type (patch, minor, major)'
+        description: 'Which part of the version to bump, from the last release'
         required: true
-        type: string
-        default: 'minor'
+        type: choice
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
 
 jobs:
   create-release:
@@ -54,10 +58,30 @@ jobs:
           git config --global user.email "action@github.com"
           git config --global user.name "GitHub Action"
 
+      # The release plugin has no option to bump the minor or major version. By default, it
+      # releases the version in gradle.properties, which is always the next patch version.
+      - name: Compute new version
+        env:
+          BUMP_TYPE: ${{ inputs.bumpType }}
+        run: |
+          current=$(git tag | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          IFS=. read -r major minor patch <<< "$current"
+          case "$BUMP_TYPE" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *) echo "::error::unknown bump type"; exit 1 ;;
+          esac
+          echo "TAG_NAME=$major.$minor.$patch" >> "$GITHUB_ENV"
+          echo "NEXT_VERSION=$major.$minor.$((patch + 1))" >> "$GITHUB_ENV"
+          echo "Releasing $current -> $major.$minor.$patch ($BUMP_TYPE)"
+
       - name: Create release
-        run: ./gradlew release -Prelease.releaseVersionBump=${{ github.event.inputs.bumpType }}
-      - name: Get tag name
-        run: echo "TAG_NAME=$(git tag | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)" >> $GITHUB_ENV
+        run: >-
+          ./gradlew release
+          -Prelease.useAutomaticVersion=true
+          -Prelease.releaseVersion=${{ env.TAG_NAME }}
+          -Prelease.newVersion=${{ env.NEXT_VERSION }}
 
       # The release task commits the next version to gradle.properties before this step runs:
       # publish under the tag that was just created, not under the next version.
