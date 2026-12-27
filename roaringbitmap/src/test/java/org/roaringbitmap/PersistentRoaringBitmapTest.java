@@ -7,9 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.PersistentRoaringBitmapChecks.UNIVERSE;
+import static org.roaringbitmap.PersistentRoaringBitmapChecks.assertSameInstances;
 import static org.roaringbitmap.PersistentRoaringBitmapChecks.assertStructure;
+import static org.roaringbitmap.PersistentRoaringBitmapChecks.assertUnchanged;
 import static org.roaringbitmap.PersistentRoaringBitmapChecks.assertValues;
 import static org.roaringbitmap.PersistentRoaringBitmapChecks.container;
+import static org.roaringbitmap.PersistentRoaringBitmapChecks.instances;
+import static org.roaringbitmap.PersistentRoaringBitmapChecks.snapshot;
 
 import org.roaringbitmap.PersistentRoaringBitmapChecks.Model;
 
@@ -654,5 +658,21 @@ public class PersistentRoaringBitmapTest {
     assertNotEquals(PersistentRoaringBitmap.bitmapOf(1, 2), PersistentRoaringBitmap.bitmapOf(1, 3));
     assertNotEquals(
         PersistentRoaringBitmap.bitmapOf(5), PersistentRoaringBitmap.bitmapOf(5 + 65_536));
+  }
+
+  @Test
+  public void runOptimizeDoesNotMutateSharedRunContainer() {
+    PersistentRoaringBitmap original = PersistentRoaringBitmap.bitmapOfRange(0, 100);
+    original.runOptimize();
+    PersistentRoaringBitmap copy = original.clone();
+
+    Map<Container, PersistentRoaringBitmapChecks.Storage> storage = snapshot(original, copy);
+    Container[] instances = instances(original);
+
+    assertFalse(copy.runOptimize());
+
+    assertUnchanged(storage, "runOptimize on shared RunContainer");
+    assertSameInstances(instances, original, "runOptimize on shared RunContainer");
+    assertSameInstances(instances, copy, "runOptimize on shared RunContainer");
   }
 }
