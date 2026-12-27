@@ -81,6 +81,7 @@ public class PersistentRoaringBitmapContainmentTest {
     "RoaringBitmap.bitmapOfRange:(JJ)Lorg/roaringbitmap/RoaringBitmap;",
     "RoaringBitmap.clone:()Lorg/roaringbitmap/RoaringBitmap;",
     "RoaringBitmap.contains:(I)Z",
+    "RoaringBitmap.contains:(JJ)Z",
     "RoaringBitmap.deserialize:(Ljava/io/DataInput;)V",
     "RoaringBitmap.deserialize:(Ljava/nio/ByteBuffer;)V",
     "RoaringBitmap.equals:(Ljava/lang/Object;)Z",
