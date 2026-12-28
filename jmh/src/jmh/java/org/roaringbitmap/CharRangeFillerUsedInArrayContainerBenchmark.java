@@ -30,7 +30,6 @@ public class CharRangeFillerUsedInArrayContainerBenchmark {
 
   @Setup
   public void prepare() {
-    CharRangeFiller.allocate(Character.MAX_VALUE);
     a = new char[length + DESTINATION_OFFSET];
   }
 

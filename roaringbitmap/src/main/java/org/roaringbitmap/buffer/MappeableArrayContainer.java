@@ -1086,14 +1086,9 @@ public final class MappeableArrayContainer extends MappeableContainer implements
 
     // if there are extra items (greater than the biggest
     // pre-existing one in range), buffer them
-    if (!BufferUtil.isBackedBySimpleArray(buffer)) {
-      CharRangeFiller.fill(buffer.array(), outPos, valInRange, lastRange);
-      outPos += lastRange - valInRange;
-    } else {
-      for (; valInRange < lastRange; ++valInRange) {
-        buffer.put(outPos++, (char) valInRange);
-      }
-    }
+     CharRangeFiller.fill(buffer.array(), outPos, valInRange, lastRange);
+    outPos += lastRange - valInRange;
+
 
     if (outPos != buffer.limit()) {
       throw new RuntimeException(
