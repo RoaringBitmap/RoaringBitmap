@@ -32,7 +32,6 @@ public class CharFillerMinCopyBenchmark {
   @Param({"8", "16", "64", "512"})
   public int maxLength;
 
-
   @Setup(Level.Trial)
   public void setup() {
     Random rand = new Random(0);
@@ -53,7 +52,7 @@ public class CharFillerMinCopyBenchmark {
       System.arraycopy(MASTER_ARRAY, from, targetArray, pos, length);
     } else {
       for (int i = 0; i < length; i++) {
-        targetArray[pos + i] = (char)(from + i);
+        targetArray[pos + i] = (char) (from + i);
       }
     }
     blackhole.consume(targetArray);
