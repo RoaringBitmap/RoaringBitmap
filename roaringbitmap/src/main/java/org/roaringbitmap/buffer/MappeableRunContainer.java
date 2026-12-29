@@ -10,6 +10,7 @@ import static org.roaringbitmap.buffer.MappeableBitmapContainer.MAX_CAPACITY;
 
 import org.roaringbitmap.ArraysShim;
 import org.roaringbitmap.CharIterator;
+import org.roaringbitmap.CharRangeFiller;
 import org.roaringbitmap.Container;
 import org.roaringbitmap.ContainerBatchIterator;
 import org.roaringbitmap.ContainerHash;
@@ -2241,17 +2242,15 @@ public final class MappeableRunContainer extends MappeableContainer implements C
    * @return new container
    */
   MappeableContainer toBitmapOrArrayContainer(int card) {
-    // int card = this.getCardinality();
     if (card <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
       MappeableArrayContainer answer = new MappeableArrayContainer(card);
       answer.cardinality = 0;
       for (int rlepos = 0; rlepos < this.nbrruns; ++rlepos) {
         int runStart = (this.getValue(rlepos));
         int runEnd = runStart + (this.getLength(rlepos));
-
-        for (int runValue = runStart; runValue <= runEnd; ++runValue) {
-          answer.content.put(answer.cardinality++, (char) runValue);
-        }
+        char[] ba = answer.content.array();
+        CharRangeFiller.fill(ba, answer.cardinality, runStart, runEnd + 1);
+        answer.cardinality += runEnd + 1 - runStart;
       }
       return answer;
     }
