@@ -93,7 +93,7 @@ Other platforms such as [Whoosh](https://pypi.python.org/pypi/Whoosh/), [Microso
 
 
 [There is a serialized format specification for interoperability between implementations](https://github.com/RoaringBitmap/RoaringFormatSpec/).
-We have interoperable [C/C++](https://github.com/RoaringBitmap/CRoaring), Java and [Go](https://github.com/RoaringBitmap/roaring) implementations.
+We have interoperable [C/C++](https://github.com/RoaringBitmap/CRoaring), Java, [Go](https://github.com/RoaringBitmap/roaring) and [JavaScript](https://github.com/RoaringBitmap/jsroaring) implementations.
 
 (c) 2013-... the RoaringBitmap authors
 
