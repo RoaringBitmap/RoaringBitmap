@@ -220,8 +220,8 @@ public final class PersistentRoaringBitmap
   }
 
   /**
-   * Bitwise OR (union). The containers of keys that only one operand holds, and a container that
-   * both operands hold under the same key, are put into the result without copying.
+   * Bitwise OR (union). A container passes through unchanged if only one operand holds its key,
+   * both operands share it, or its single run covers the other container.
    *
    * <p>The values of the operands do not change, but an operand that lends a container to the
    * result is marked so that its next write to a container copies that container first. This is
@@ -280,9 +280,9 @@ public final class PersistentRoaringBitmap
    * One linear merge for the four operations. A container whose key only one operand holds is
    * borrowed: the result slot is shared and the operand that supplied the container is marked as
    * lending. A container both operands hold under the same key is shared in both already, so it is
-   * borrowed without marking either. As a safeguard, a container operation that returns one of its
-   * arguments is borrowed too, although the container operations return new containers. No
-   * container method is called with the same container twice.
+   * borrowed without marking either. If combine returns one of its arguments (for example a
+   * covering run in a union), the result borrows it from that operand. No container method is
+   * called with the same container twice.
    */
   private static PersistentRoaringBitmap merge(
       PersistentRoaringBitmap x1, PersistentRoaringBitmap x2, int op) {
@@ -293,6 +293,18 @@ public final class PersistentRoaringBitmap
     final RoaringArray a2 = x2.view.highLowContainer;
     final int length1 = a1.size;
     final int length2 = a2.size;
+    // Ordered, disjoint key ranges need no merge and no space for an intersection.
+    if (length1 > 0
+        && length2 > 0
+        && (a1.keys[length1 - 1] < a2.keys[0] || a2.keys[length2 - 1] < a1.keys[0])) {
+      if (op == AND) {
+        return new PersistentRoaringBitmap();
+      }
+      if (op == ANDNOT) {
+        return x1.clone();
+      }
+      return a1.keys[0] < a2.keys[0] ? concatenate(x1, x2) : concatenate(x2, x1);
+    }
     final boolean keep1 = op != AND; // keys only x1 holds reach the result
     final boolean keep2 = op == OR || op == XOR; // keys only x2 holds reach the result
     final int capacity =
@@ -371,9 +383,31 @@ public final class PersistentRoaringBitmap
     return new PersistentRoaringBitmap(new RoaringArray(keys, values, size), flags, false);
   }
 
+  /** All keys in left precede all keys in right. All three bitmaps share their containers. */
+  private static PersistentRoaringBitmap concatenate(
+      PersistentRoaringBitmap left, PersistentRoaringBitmap right) {
+    RoaringArray a = left.view.highLowContainer;
+    RoaringArray b = right.view.highLowContainer;
+    int size = a.size + b.size;
+    char[] keys = Arrays.copyOf(a.keys, size);
+    Container[] values = Arrays.copyOf(a.values, size);
+    System.arraycopy(b.keys, 0, keys, a.size, b.size);
+    System.arraycopy(b.values, 0, values, a.size, b.size);
+    left.lent = true;
+    right.lent = true;
+    return new PersistentRoaringBitmap(
+        new RoaringArray(keys, values, size), new boolean[size], true);
+  }
+
   private static Container combine(Container c1, Container c2, int op) {
     switch (op) {
       case OR:
+        if (covers(c1, c2)) {
+          return c1;
+        }
+        if (covers(c2, c1)) {
+          return c2;
+        }
         return c1.or(c2);
       case AND:
         return c1.and(c2);
@@ -384,9 +418,24 @@ public final class PersistentRoaringBitmap
     }
   }
 
+  // Only for a single run do the two endpoints suffice to prove containment.
+  private static boolean covers(Container outer, Container inner) {
+    return outer instanceof RunContainer
+        && outer.numberOfRuns() == 1
+        && outer.first() <= inner.first()
+        && outer.last() >= inner.last();
+  }
+
   private static int borrowTail(
       RoaringArray from, int pos, char[] keys, Container[] values, boolean[] flags, int size) {
     int count = from.size - pos;
+    // Small bitmaps often leave just one key. Avoid two bulk copies and a fill.
+    if (count == 1) {
+      keys[size] = from.keys[pos];
+      values[size] = from.values[pos];
+      flags[size] = true;
+      return size + 1;
+    }
     System.arraycopy(from.keys, pos, keys, size, count);
     System.arraycopy(from.values, pos, values, size, count);
     Arrays.fill(flags, size, size + count, true);
@@ -488,11 +537,11 @@ public final class PersistentRoaringBitmap
   /** Set the value to "true", whether it already appears or not. */
   @Override
   public void add(int x) {
-    if (view.contains(x)) {
-      return;
-    }
     RoaringArray array = view.highLowContainer;
     int i = array.getIndex(Util.highbits(x));
+    if (i >= 0 && array.values[i].contains(Util.lowbits(x))) {
+      return;
+    }
     unlend();
     int size = array.size;
     if (i >= 0) {
@@ -540,11 +589,11 @@ public final class PersistentRoaringBitmap
   /** If present, remove the value (effectively, set its bit to false). */
   @Override
   public void remove(int x) {
-    if (!view.contains(x)) {
-      return;
-    }
     RoaringArray array = view.highLowContainer;
     int i = array.getIndex(Util.highbits(x));
+    if (i < 0 || !array.values[i].contains(Util.lowbits(x))) {
+      return;
+    }
     unlend();
     copyIfShared(i);
     int size = array.size;
@@ -563,7 +612,12 @@ public final class PersistentRoaringBitmap
    */
   public void remove(long rangeStart, long rangeEnd) {
     rangeSanityCheck(rangeStart, rangeEnd);
-    if (rangeStart >= rangeEnd || !view.intersects(rangeStart, rangeEnd)) {
+    if (rangeStart >= rangeEnd) {
+      return;
+    }
+    // Skip an untouched first container before deciding which shared containers to copy.
+    rangeStart = view.nextValue((int) rangeStart);
+    if (rangeStart < 0 || rangeStart >= rangeEnd) {
       return;
     }
     unlend();

@@ -350,6 +350,71 @@ public class PersistentRoaringBitmapSharingTest {
   }
 
   @Test
+  public void orderedKeysShareInEitherOrder() {
+    for (boolean reverse : new boolean[] {false, true}) {
+      for (boolean xor : new boolean[] {false, true}) {
+        PersistentRoaringBitmap low = PersistentRoaringBitmap.bitmapOf(1, 7, 65536);
+        PersistentRoaringBitmap high = PersistentRoaringBitmap.bitmapOf(Integer.MIN_VALUE, -1);
+        PersistentRoaringBitmap a = reverse ? high : low;
+        PersistentRoaringBitmap b = reverse ? low : high;
+        assertTrue(PersistentRoaringBitmap.and(a, b).isEmpty());
+        assertFalse(lent(a));
+        assertFalse(lent(b));
+        PersistentRoaringBitmap result =
+            xor ? PersistentRoaringBitmap.xor(a, b) : PersistentRoaringBitmap.or(a, b);
+        assertValues(Model.of(1, 7, 65536, Integer.MIN_VALUE, -1), result, "ordered keys");
+        assertSame(container(low, 0), container(result, 0));
+        assertSame(container(high, 65535), container(result, 65535));
+        assertOwnership(list(low, high, result));
+        result.remove(1);
+        high.add(-2);
+        low.add(65537);
+        assertTrue(low.contains(1));
+        assertFalse(result.contains(-2));
+        assertFalse(result.contains(65537));
+        PersistentRoaringBitmap diff = PersistentRoaringBitmap.andNot(a, b);
+        assertEquals(a, diff);
+        diff.remove(a.first());
+        assertEquals(a.getCardinality() - 1, diff.getCardinality());
+        assertOwnership(list(low, high, result, diff));
+      }
+    }
+  }
+
+  @Test
+  public void unionBorrowsACoveringRunButNeverSkipsAGap() {
+    for (boolean reverse : new boolean[] {false, true}) {
+      PersistentRoaringBitmap outer = PersistentRoaringBitmap.bitmapOfRange(10, 500);
+      PersistentRoaringBitmap inner = PersistentRoaringBitmap.bitmapOf(10, 80, 499);
+      PersistentRoaringBitmap result =
+          reverse
+              ? PersistentRoaringBitmap.or(inner, outer)
+              : PersistentRoaringBitmap.or(outer, inner);
+      assertSame(container(outer, 0), container(result, 0));
+      assertFalse(lent(inner));
+      assertOwnership(list(outer, inner, result));
+      outer.remove(80);
+      result.remove(100);
+      assertTrue(result.contains(80));
+      assertTrue(outer.contains(100));
+      assertTrue(inner.contains(80));
+      assertTrue(PersistentRoaringBitmap.or(outer, inner).contains(80));
+    }
+  }
+
+  @Test
+  public void singleTrailingKeyIsSharedAfterAMatchingKey() {
+    PersistentRoaringBitmap a = PersistentRoaringBitmap.bitmapOf(1, 65539);
+    PersistentRoaringBitmap b = PersistentRoaringBitmap.bitmapOf(2);
+    PersistentRoaringBitmap result = PersistentRoaringBitmap.or(b, a);
+    assertValues(Model.of(1, 2, 65539), result, "one trailing key");
+    assertSame(container(a, 1), container(result, 1));
+    assertOwnership(list(a, b, result));
+    result.add(65540);
+    assertFalse(a.contains(65540));
+  }
+
+  @Test
   public void identicalInstancesAreDecidedWithoutCopying() {
     PersistentRoaringBitmap x = a();
     PersistentRoaringBitmap y = x.clone();
@@ -561,6 +626,22 @@ public class PersistentRoaringBitmapSharingTest {
         }
       }
     }
+  }
+
+  @Test
+  public void removalSkipsAnUntouchedSharedFirstContainer() {
+    PersistentRoaringBitmap original =
+        PersistentRoaringBitmap.bitmapOf(3, 5, Integer.MIN_VALUE, -1);
+    PersistentRoaringBitmap copy = original.clone();
+    copy.remove(6L, (1L << 31) + 1);
+    assertSame(container(original, 0), container(copy, 0));
+    assertValues(Model.of(3, 5, -1), copy, "skip the first key and a gap");
+    assertOwnership(list(original, copy));
+    copy.add(6);
+    assertFalse(original.contains(6));
+    copy.remove(7L, UNIVERSE);
+    assertValues(Model.of(3, 5, 6), copy, "include the last unsigned value");
+    assertValues(Model.of(3, 5, Integer.MIN_VALUE, -1), original, "preserve the original");
   }
 
   @Test
