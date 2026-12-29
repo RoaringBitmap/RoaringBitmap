@@ -645,6 +645,39 @@ public class PersistentRoaringBitmapSharingTest {
   }
 
   @Test
+  public void removalStopsBeforeTheFirstValueOfTheLastKey() {
+    PersistentRoaringBitmap source = PersistentRoaringBitmap.bitmapOf(4, 8, 65540, 65544, -1);
+    PersistentRoaringBitmap copy = source.clone();
+    copy.remove(8L, 65540L);
+    assertValues(Model.of(4, 65540, 65544, -1), copy, "exclusive end");
+    assertSame(container(source, 1), container(copy, 1));
+    assertNotSame(container(source, 0), container(copy, 0));
+    assertOwnership(list(source, copy));
+    copy.remove(65540);
+    assertTrue(source.contains(65540));
+    assertTrue(source.contains(8));
+  }
+
+  @Test
+  public void removingWholeKeysShiftsOwnershipWithTheTail() {
+    PersistentRoaringBitmap source =
+        PersistentRoaringBitmap.bitmapOf(1, 65538, 131075, Integer.MIN_VALUE, -2, -1);
+    PersistentRoaringBitmap copy = source.clone();
+    copy.add(Integer.MIN_VALUE + 1);
+    Container owned = container(copy, 0x8000);
+    copy.remove(65538L, 131076L);
+    assertValues(Model.of(1, Integer.MIN_VALUE, Integer.MIN_VALUE + 1, -2, -1), copy, "whole keys");
+    assertSame(owned, container(copy, 0x8000));
+    assertFalse(isShared(copy, 1));
+    assertSame(container(source, 0xFFFF), container(copy, 0xFFFF));
+    assertOwnership(list(source, copy));
+    copy.remove(1L << 31, UNIVERSE - 1);
+    assertValues(Model.of(1, -1), copy, "partial last key");
+    assertValues(Model.of(1, 65538, 131075, Integer.MIN_VALUE, -2, -1), source, "source");
+    assertOwnership(list(source, copy));
+  }
+
+  @Test
   public void replacedAndDroppedContainersAreNotCopied() {
     PersistentRoaringBitmap x = a();
     PersistentRoaringBitmap copy = x.clone();

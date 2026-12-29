@@ -70,7 +70,7 @@ public class PersistentRoaringBitmapContainmentTest {
     "RoaringArray.append:(CLorg/roaringbitmap/Container;)V",
     "RoaringArray.getIndex:(C)I",
     "RoaringArray.keys:[C",
-    "RoaringArray.removeAtIndex:(I)V",
+    "RoaringArray.removeIndexRange:(II)V",
     "RoaringArray.size:I",
     "RoaringArray.values:[Lorg/roaringbitmap/Container;",
     "RoaringBitmap.<init>:()V",

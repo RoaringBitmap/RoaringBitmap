@@ -604,8 +604,8 @@ public final class PersistentRoaringBitmap
   }
 
   /**
-   * Removes all values in [rangeStart, rangeEnd). A shared container that loses all its values is
-   * dropped without being copied.
+   * Removes all values in [rangeStart, rangeEnd). Only shared containers that lose some but
+   * retain other values need to be copied.
    *
    * @param rangeStart inclusive beginning of range, in [0, 0xffffffff]
    * @param rangeEnd exclusive ending of range, in [0, 0xffffffff + 1]
@@ -620,41 +620,53 @@ public final class PersistentRoaringBitmap
     if (rangeStart < 0 || rangeStart >= rangeEnd) {
       return;
     }
+    RoaringArray array = view.highLowContainer;
+    char firstKey = Util.highbits(rangeStart);
+    char lastKey = Util.highbits(rangeEnd - 1);
+    int from = array.getIndex(firstKey);
+    int to = firstKey == lastKey ? from + 1 : lowerBound(array, lastKey + 1);
+    // The last key can be present even when all of its values follow the range.
+    long lastBase = (long) array.keys[to - 1] << 16;
+    if (to > from + 1 && rangeEnd <= lastBase + array.values[to - 1].first()) {
+      --to;
+      lastBase = (long) array.keys[to - 1] << 16;
+    }
+    long firstBase = (long) firstKey << 16;
     unlend();
-    int firstKey = Util.highbits(rangeStart);
-    int lastKey = Util.highbits(rangeEnd - 1);
-    // RoaringBitmap.remove writes only the containers of the first and the last key
-    prepareRemoval(firstKey, rangeStart, rangeEnd);
-    if (lastKey != firstKey) {
-      prepareRemoval(lastKey, rangeStart, rangeEnd);
-    }
-    RoaringArray array = view.highLowContainer;
-    int from = lowerBound(array, firstKey);
-    int to = lowerBound(array, lastKey + 1);
-    int size = array.size;
-    view.remove(rangeStart, rangeEnd);
-    realignFlags(from, to, (to - from) - (size - array.size), size);
-  }
-
-  /**
-   * Makes the slot of {@code key} owned before {@code remove(rangeStart, rangeEnd)} writes it: a
-   * shared container that the range empties is dropped, and any other shared one is copied.
-   */
-  private void prepareRemoval(int key, long rangeStart, long rangeEnd) {
-    RoaringArray array = view.highLowContainer;
-    int i = array.getIndex((char) key);
-    if (i < 0 || !shared[i]) {
-      return;
-    }
-    Container container = array.values[i];
-    long keyStart = (long) key << 16;
-    if (rangeStart <= keyStart + container.first() && keyStart + container.last() < rangeEnd) {
-      int size = array.size;
-      array.removeAtIndex(i);
-      realignFlags(i, i + 1, 0, size);
+    if (to == from + 1) {
+      // A short range cannot empty a dense container. Avoid scanning for its endpoints.
+      Container c = array.values[from];
+      rangeEnd = Math.min(rangeEnd, firstBase + 0x10000);
+      if (rangeEnd - rangeStart < c.getCardinality()
+          || rangeStart > firstBase + c.first()
+          || rangeEnd <= firstBase + c.last()) {
+        copyIfShared(from);
+        view.remove(rangeStart, rangeEnd);
+        return;
+      }
     } else {
-      copyIfShared(i);
+      // Align fully covered ends to key boundaries so the delegate only writes partial ends.
+      if (rangeStart == firstBase || rangeStart == firstBase + array.values[from].first()) {
+        rangeStart = firstBase;
+      } else {
+        copyIfShared(from);
+      }
+      if (rangeEnd >= lastBase + 0x10000 || rangeEnd > lastBase + array.values[to - 1].last()) {
+        rangeEnd = lastBase + 0x10000;
+      } else {
+        copyIfShared(to - 1);
+      }
+      if (rangeStart != firstBase || rangeEnd != lastBase + 0x10000) {
+        int size = array.size;
+        view.remove(rangeStart, rangeEnd);
+        realignFlags(from, to, (to - from) - (size - array.size), size);
+        return;
+      }
     }
+    // Drop whole containers together, shifting the tail only once.
+    int size = array.size;
+    array.removeIndexRange(from, to);
+    realignFlags(from, to, 0, size);
   }
 
   /** Removes all values, dropping every container without writing it. */

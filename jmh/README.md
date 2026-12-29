@@ -21,3 +21,10 @@ the timed loop. To exercise short merges on small bitmaps, run
 ```
  ./jmh/run.sh 'org.roaringbitmap.PersistentRealDataBenchmark' -p dataset=dimension_008 -prof gc
 ```
+
+`PersistentRangeBenchmark` covers an early range miss, removals that leave the first or last
+container untouched, a removal within one container and a removal of 400 complete keys.
+Each removal starts with a fresh clone inside the timed method.
+```
+ ./jmh/run.sh 'org.roaringbitmap.PersistentRangeBenchmark' -prof gc
+```
