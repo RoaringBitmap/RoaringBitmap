@@ -14,3 +14,10 @@ allocation per operation:
 ```
  ./jmh/run.sh 'org.roaringbitmap.PersistentRoaringBitmapBenchmark' -prof gc
  ```
+
+`PersistentRealDataBenchmark` measures unions of adjacent pairs after run optimization.
+One invocation processes all pairs in the selected dataset. Loading and conversions are outside
+the timed loop. To exercise short merges on small bitmaps, run
+```
+ ./jmh/run.sh 'org.roaringbitmap.PersistentRealDataBenchmark' -p dataset=dimension_008 -prof gc
+```
