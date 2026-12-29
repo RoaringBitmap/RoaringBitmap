@@ -226,4 +226,85 @@ public class TestUtil {
     assertEquals(start, bitmap.first());
     assertEquals(end - 1, bitmap.last());
   }
+
+  @Test
+  public void testAddOffsetBitmapAndArrayEdgeCases() {
+    BitmapContainer dense = new BitmapContainer();
+    for (int v = 0; v < 65536; v += 3) {
+      dense.add((char) v);
+    }
+    dense.add((char) 65535);
+    int[] offsets = {0, 1, 63, 64, 100, 15536, 32768, 32769, 61000, 65472, 65535};
+    for (int off : offsets) {
+      Container[] actual = Util.addOffset(dense, (char) off);
+      RoaringBitmap expectedLow = new RoaringBitmap();
+      RoaringBitmap expectedHigh = new RoaringBitmap();
+      PeekableCharIterator it = dense.getCharIterator();
+      while (it.hasNext()) {
+        int shifted = it.next() + off;
+        if (shifted <= 0xFFFF) {
+          expectedLow.add(shifted);
+        } else {
+          expectedHigh.add(shifted & 0xFFFF);
+        }
+      }
+      assertArrayEquals(expectedLow.toArray(), containerToArray(actual[0]));
+      assertArrayEquals(expectedHigh.toArray(), containerToArray(actual[1]));
+    }
+    // Threshold 4096 (ArrayContainer) vs 4097 (BitmapContainer) on both low and high
+    BitmapContainer full = new BitmapContainer(0, 65536);
+    Container[] fullZero = Util.addOffset(full, (char) 0);
+    assertTrue(
+        fullZero[0] instanceof RunContainer && fullZero[0].isFull() && fullZero[1].isEmpty());
+    assertTrue(Util.addOffset(full, (char) 4096)[1] instanceof ArrayContainer);
+    assertTrue(Util.addOffset(full, (char) 4097)[1] instanceof BitmapContainer);
+    assertTrue(Util.addOffset(full, (char) (65536 - 4096))[0] instanceof ArrayContainer);
+    assertTrue(Util.addOffset(full, (char) (65536 - 4097))[0] instanceof BitmapContainer);
+
+    // Lazy bitmap (cardinality == -1) must not be mutated and must match eager result
+    BitmapContainer lazy = (BitmapContainer) dense.clone();
+    lazy.cardinality = -1;
+    Container[] fromLazy = Util.addOffset(lazy, (char) 100);
+    Container[] fromEager = Util.addOffset(dense, (char) 100);
+    assertEquals(-1, lazy.cardinality);
+    assertEquals(fromEager[0], fromLazy[0]);
+    assertEquals(fromEager[1], fromLazy[1]);
+
+    // Zero offset on oversized backing array, empty, and sparse bitmap
+    long[] oversized = Arrays.copyOf(dense.bitmap, 1026);
+    oversized[1024] = -1L;
+    Container[] zeroOut =
+        Util.addOffset(new BitmapContainer(oversized, dense.cardinality), (char) 0);
+    assertEquals(dense, zeroOut[0]);
+    assertTrue(zeroOut[1].isEmpty());
+    assertTrue(Util.addOffset(new BitmapContainer(), (char) 0)[0].isEmpty());
+    BitmapContainer sparse = new BitmapContainer(0, 10);
+    assertTrue(Util.addOffset(sparse, (char) 0)[0] instanceof ArrayContainer);
+
+    // Empty array and boundary last() + offsets == 0xFFFF / offsets == 0 / first() + offsets ==
+    // 0x10000
+    Container[] emptyOut = Util.addOffset(new ArrayContainer(), (char) 10);
+    assertTrue(emptyOut[0].isEmpty() && emptyOut[1].isEmpty());
+    ArrayContainer ac = new ArrayContainer(new char[] {1, 65500});
+    Container[] exactEdge = Util.addOffset(ac, (char) 35);
+    assertArrayEquals(new int[] {36, 65535}, containerToArray(exactEdge[0]));
+    assertTrue(exactEdge[1].isEmpty());
+    ArrayContainer maxElem = new ArrayContainer(new char[] {10, 65535});
+    assertArrayEquals(
+        new int[] {10, 65535}, containerToArray(Util.addOffset(maxElem, (char) 0)[0]));
+    Container[] allHigh =
+        Util.addOffset(new ArrayContainer(new char[] {100, 200}), (char) (65536 - 100));
+    assertTrue(allHigh[0].isEmpty());
+    assertArrayEquals(new int[] {0, 100}, containerToArray(allHigh[1]));
+  }
+
+  private static int[] containerToArray(Container c) {
+    int[] out = new int[c.getCardinality()];
+    int idx = 0;
+    PeekableCharIterator it = c.getCharIterator();
+    while (it.hasNext()) {
+      out[idx++] = it.next();
+    }
+    return out;
+  }
 }

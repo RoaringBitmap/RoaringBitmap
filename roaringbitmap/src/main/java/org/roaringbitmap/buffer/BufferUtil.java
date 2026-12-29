@@ -43,10 +43,15 @@ public final class BufferUtil {
   }
 
   private static MappeableContainer[] addOffsetArray(MappeableArrayContainer source, char offsets) {
+    if (source.isEmpty()) {
+      return new MappeableContainer[] {
+        new MappeableArrayContainer(), new MappeableArrayContainer()
+      };
+    }
     int splitIndex;
     if (source.first() + offsets > 0xFFFF) {
       splitIndex = 0;
-    } else if (source.last() + offsets < 0xFFFF) {
+    } else if (source.last() + offsets <= 0xFFFF) {
       splitIndex = source.cardinality;
     } else {
       splitIndex =
@@ -80,35 +85,124 @@ public final class BufferUtil {
     return new MappeableContainer[] {low, high};
   }
 
-  private static MappeableContainer[] addOffsetBitmap(
-      MappeableBitmapContainer source, char offsets) {
-    MappeableBitmapContainer c = source;
-    MappeableBitmapContainer low = new MappeableBitmapContainer();
-    MappeableBitmapContainer high = new MappeableBitmapContainer();
-    low.cardinality = -1;
-    high.cardinality = -1;
-    final int b = (int) offsets >>> 6;
-    final int i = (int) offsets % 64;
-    if (i == 0) {
-      for (int k = 0; k < 1024 - b; k++) {
-        low.bitmap.put(b + k, c.bitmap.get(k));
+  private static MappeableContainer[] addOffsetBitmap(MappeableBitmapContainer c, char offsets) {
+    int split = MappeableBitmapContainer.MAX_CAPACITY - offsets;
+    int lowCard;
+    int highCard;
+    if (c.cardinality < 0) {
+      lowCard = cardinalityInBitmapRange(c.bitmap, 0, split);
+      highCard = cardinalityInBitmapRange(c.bitmap, split, MappeableBitmapContainer.MAX_CAPACITY);
+    } else if (offsets <= (MappeableBitmapContainer.MAX_CAPACITY >>> 1)) {
+      highCard = cardinalityInBitmapRange(c.bitmap, split, MappeableBitmapContainer.MAX_CAPACITY);
+      lowCard = c.cardinality - highCard;
+    } else {
+      lowCard = cardinalityInBitmapRange(c.bitmap, 0, split);
+      highCard = c.cardinality - lowCard;
+    }
+    final int b = offsets >>> 6;
+    final int i = offsets & 63;
+    return new MappeableContainer[] {
+      shiftBitmapLow(c.bitmap, offsets, b, i, split, lowCard),
+      shiftBitmapHigh(c.bitmap, offsets, b, i, split, highCard)
+    };
+  }
+
+  private static MappeableContainer shiftBitmapLow(
+      LongBuffer bitmap, char offsets, int b, int i, int split, int card) {
+    if (card == 0) {
+      return new MappeableArrayContainer();
+    }
+    if (card == MappeableBitmapContainer.MAX_CAPACITY) {
+      return MappeableRunContainer.full();
+    }
+    if (card <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      return extractShiftedBitmap(bitmap, 0, split, offsets, card);
+    }
+    long[] dst = new long[1024];
+    if (isBackedBySimpleArray(bitmap)) {
+      long[] src = bitmap.array();
+      if (i == 0) {
+        System.arraycopy(src, 0, dst, b, 1024 - b);
+      } else {
+        dst[b] = src[0] << i;
+        for (int k = 1; k < 1024 - b; k++) {
+          dst[b + k] = (src[k] << i) | (src[k - 1] >>> (64 - i));
+        }
       }
-      for (int k = 1024 - b; k < 1024; k++) {
-        high.bitmap.put(k - (1024 - b), c.bitmap.get(k));
+    } else if (i == 0) {
+      for (int k = 0; k < 1024 - b; k++) {
+        dst[b + k] = bitmap.get(k);
       }
     } else {
-      //noinspection PointlessArithmeticExpression
-      low.bitmap.put(b + 0, c.bitmap.get(0) << i);
+      long prev = bitmap.get(0);
+      dst[b] = prev << i;
       for (int k = 1; k < 1024 - b; k++) {
-        low.bitmap.put(b + k, (c.bitmap.get(k) << i) | (c.bitmap.get(k - 1) >>> (64 - i)));
+        long cur = bitmap.get(k);
+        dst[b + k] = (cur << i) | (prev >>> (64 - i));
+        prev = cur;
       }
-      for (int k = 1024 - b; k < 1024; k++) {
-        high.bitmap.put(
-            k - (1024 - b), (c.bitmap.get(k) << i) | (c.bitmap.get(k - 1) >>> (64 - i)));
-      }
-      high.bitmap.put(b, (c.bitmap.get(1024 - 1) >>> (64 - i)));
     }
-    return new MappeableContainer[] {low.repairAfterLazy(), high.repairAfterLazy()};
+    return new MappeableBitmapContainer(LongBuffer.wrap(dst), card);
+  }
+
+  private static MappeableContainer shiftBitmapHigh(
+      LongBuffer bitmap, char offsets, int b, int i, int split, int card) {
+    if (card == 0) {
+      return new MappeableArrayContainer();
+    }
+    if (card <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      return extractShiftedBitmap(
+          bitmap, split, MappeableBitmapContainer.MAX_CAPACITY, offsets, card);
+    }
+    long[] dst = new long[1024];
+    if (isBackedBySimpleArray(bitmap)) {
+      long[] src = bitmap.array();
+      if (i == 0) {
+        System.arraycopy(src, 1024 - b, dst, 0, b);
+      } else {
+        for (int k = 1024 - b; k < 1024; k++) {
+          dst[k - (1024 - b)] = (src[k] << i) | (src[k - 1] >>> (64 - i));
+        }
+        dst[b] = src[1023] >>> (64 - i);
+      }
+    } else if (i == 0) {
+      for (int k = 1024 - b; k < 1024; k++) {
+        dst[k - (1024 - b)] = bitmap.get(k);
+      }
+    } else {
+      long prev = bitmap.get(1024 - b - 1);
+      for (int k = 1024 - b; k < 1024; k++) {
+        long cur = bitmap.get(k);
+        dst[k - (1024 - b)] = (cur << i) | (prev >>> (64 - i));
+        prev = cur;
+      }
+      dst[b] = prev >>> (64 - i);
+    }
+    return new MappeableBitmapContainer(LongBuffer.wrap(dst), card);
+  }
+
+  private static MappeableArrayContainer extractShiftedBitmap(
+      LongBuffer bitmap, int startBit, int endBit, char offsets, int card) {
+    char[] content = new char[card];
+    int pos = 0;
+    int firstWord = startBit >>> 6;
+    int lastWord = (endBit - 1) >>> 6;
+    long[] arr = isBackedBySimpleArray(bitmap) ? bitmap.array() : null;
+    for (int w = firstWord; w <= lastWord; w++) {
+      long word = arr != null ? arr[w] : bitmap.get(w);
+      if (w == firstWord) {
+        word &= ~0L << startBit;
+      }
+      if (w == lastWord) {
+        word &= ~0L >>> -endBit;
+      }
+      int base = (w << 6) + offsets;
+      while (word != 0) {
+        content[pos++] = (char) (base + numberOfTrailingZeros(word));
+        word &= word - 1;
+      }
+    }
+    return new MappeableArrayContainer(CharBuffer.wrap(content), card);
   }
 
   private static MappeableContainer[] addOffsetRun(MappeableRunContainer source, char offsets) {

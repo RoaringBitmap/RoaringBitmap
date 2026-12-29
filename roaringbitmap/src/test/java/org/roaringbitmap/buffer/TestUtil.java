@@ -1,5 +1,6 @@
 package org.roaringbitmap.buffer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -172,5 +173,96 @@ public class TestUtil {
     assertEquals(end - start, bitmap.getCardinality());
     assertEquals(start, bitmap.first());
     assertEquals(end - 1, bitmap.last());
+  }
+
+  @Test
+  public void testAddOffsetBitmapAndArrayEdgeCases() {
+    MappeableBitmapContainer heap = new MappeableBitmapContainer();
+    for (int v = 0; v < 65536; v += 3) {
+      heap.add((char) v);
+    }
+    heap.add((char) 65535);
+    LongBuffer directBuf = ByteBuffer.allocateDirect(8192).asLongBuffer();
+    LongBuffer backing = LongBuffer.allocate(1030);
+    backing.position(4);
+    LongBuffer sliced = backing.slice();
+    sliced.limit(1024);
+    for (int k = 0; k < 1024; k++) {
+      long w = heap.bitmap.get(k);
+      directBuf.put(k, w);
+      sliced.put(k, w);
+    }
+    MappeableBitmapContainer direct = new MappeableBitmapContainer(directBuf, heap.cardinality);
+    MappeableBitmapContainer sliceContainer =
+        new MappeableBitmapContainer(sliced, heap.cardinality);
+    MappeableBitmapContainer readOnly =
+        new MappeableBitmapContainer(heap.bitmap.asReadOnlyBuffer(), heap.cardinality);
+    MappeableBitmapContainer lazy = (MappeableBitmapContainer) heap.clone();
+    lazy.cardinality = -1;
+
+    int[] offsets = {0, 1, 63, 64, 100, 15536, 32768, 32769, 61000, 65472, 65535};
+    for (int off : offsets) {
+      MappeableContainer[] expected = BufferUtil.addOffset(heap, (char) off);
+      MutableRoaringBitmap refLow = new MutableRoaringBitmap();
+      MutableRoaringBitmap refHigh = new MutableRoaringBitmap();
+      org.roaringbitmap.PeekableCharIterator it = heap.getCharIterator();
+      while (it.hasNext()) {
+        int shifted = it.next() + off;
+        if (shifted <= 0xFFFF) {
+          refLow.add(shifted);
+        } else {
+          refHigh.add(shifted & 0xFFFF);
+        }
+      }
+      assertArrayEquals(refLow.toArray(), containerToArray(expected[0]));
+      assertArrayEquals(refHigh.toArray(), containerToArray(expected[1]));
+      assertEquals(expected[0], BufferUtil.addOffset(direct, (char) off)[0]);
+      assertEquals(expected[1], BufferUtil.addOffset(direct, (char) off)[1]);
+      assertEquals(0, directBuf.position());
+      assertEquals(1024, directBuf.limit());
+      assertEquals(expected[0], BufferUtil.addOffset(sliceContainer, (char) off)[0]);
+      assertEquals(expected[1], BufferUtil.addOffset(sliceContainer, (char) off)[1]);
+      assertEquals(expected[0], BufferUtil.addOffset(readOnly, (char) off)[0]);
+      assertEquals(expected[1], BufferUtil.addOffset(readOnly, (char) off)[1]);
+      MappeableContainer[] fromLazy = BufferUtil.addOffset(lazy, (char) off);
+      assertEquals(-1, lazy.cardinality);
+      assertEquals(expected[0], fromLazy[0]);
+      assertEquals(expected[1], fromLazy[1]);
+    }
+
+    MappeableBitmapContainer full = new MappeableBitmapContainer(0, 65536);
+    MappeableContainer[] fullZero = BufferUtil.addOffset(full, (char) 0);
+    assertTrue(
+        fullZero[0] instanceof MappeableRunContainer
+            && fullZero[0].isFull()
+            && fullZero[1].isEmpty());
+    assertTrue(BufferUtil.addOffset(full, (char) 4096)[1] instanceof MappeableArrayContainer);
+    assertTrue(BufferUtil.addOffset(full, (char) 4097)[1] instanceof MappeableBitmapContainer);
+    assertTrue(
+        BufferUtil.addOffset(full, (char) (65536 - 4096))[0] instanceof MappeableArrayContainer);
+    assertTrue(
+        BufferUtil.addOffset(full, (char) (65536 - 4097))[0] instanceof MappeableBitmapContainer);
+
+    MappeableContainer[] emptyOut = BufferUtil.addOffset(new MappeableArrayContainer(), (char) 10);
+    assertTrue(emptyOut[0].isEmpty() && emptyOut[1].isEmpty());
+    MappeableArrayContainer ac =
+        new MappeableArrayContainer(CharBuffer.wrap(new char[] {1, 65500}), 2);
+    MappeableContainer[] exactEdge = BufferUtil.addOffset(ac, (char) 35);
+    assertArrayEquals(new int[] {36, 65535}, containerToArray(exactEdge[0]));
+    assertTrue(exactEdge[1].isEmpty());
+    MappeableArrayContainer maxElem =
+        new MappeableArrayContainer(CharBuffer.wrap(new char[] {10, 65535}), 2);
+    assertArrayEquals(
+        new int[] {10, 65535}, containerToArray(BufferUtil.addOffset(maxElem, (char) 0)[0]));
+  }
+
+  private static int[] containerToArray(MappeableContainer c) {
+    int[] out = new int[c.getCardinality()];
+    int idx = 0;
+    org.roaringbitmap.PeekableCharIterator it = c.getCharIterator();
+    while (it.hasNext()) {
+      out[idx++] = it.next();
+    }
+    return out;
   }
 }
