@@ -1745,6 +1745,23 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
   }
 
   /**
+   * Unsupported: a copy-on-write bitmap shares the containers of its source, so modifying this
+   * bitmap afterward could change or corrupt it. Only bitmaps that are not mutable can be
+   * the source. Use {@link #clone()} to copy a mutable bitmap.
+   *
+   * @return never returns normally
+   * @throws UnsupportedOperationException always
+   * @deprecated a mutable bitmap cannot be the source of a copy-on-write bitmap, use
+   *     {@link #clone()} instead.
+   */
+  @Deprecated
+  @Override
+  public CopyOnWriteRoaringBitmap toMutableRoaringBitmapCopyOnWrite() {
+    throw new UnsupportedOperationException(
+        "A mutable bitmap cannot be the source of a copy-on-write bitmap, use clone() instead");
+  }
+
+  /**
    * Recover allocated but unused memory.
    */
   @Override

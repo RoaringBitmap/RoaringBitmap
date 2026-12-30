@@ -665,6 +665,9 @@ CopyOnWriteRoaringBitmap cowBitmap = immutable.toMutableRoaringBitmapCopyOnWrite
 cowBitmap.add(newValue);    // Only copies affected containers
 cowBitmap.remove(oldValue); // Shares unchanged containers
 ```
+
+The source must not be a `MutableRoaringBitmap`: since containers are shared, calling `toMutableRoaringBitmapCopyOnWrite()` on a mutable bitmap throws an `UnsupportedOperationException`. Use `clone()` instead.
+
 Prerequisites
 -------------
 
