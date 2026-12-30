@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -426,7 +427,7 @@ public class TestCopyOnWriteEdgeCases {
 
     // a mutable bitmap, whose own containers are shared
     MutableRoaringBitmap mutable = source.clone();
-    CopyOnWriteRoaringBitmap fromMutable = mutable.toMutableRoaringBitmapCopyOnWrite();
+    CopyOnWriteRoaringBitmap fromMutable = CopyOnWriteRoaringBitmap.fromImmutable(mutable);
     assertDoesNotThrow(() -> write.accept(fromMutable), name);
     assertEquals(expected, fromMutable, name);
     assertEquals(source, mutable, name);
@@ -526,7 +527,7 @@ public class TestCopyOnWriteEdgeCases {
     CharBuffer sourceContent = sourceContainer.content;
     assertTrue(sourceContent.limit() > sourceContainer.getCardinality());
 
-    CopyOnWriteRoaringBitmap cow = source.toMutableRoaringBitmapCopyOnWrite();
+    CopyOnWriteRoaringBitmap cow = CopyOnWriteRoaringBitmap.fromImmutable(source);
     cow.add(65_537); // the container of key 1 is copied, the one of key 0 is still shared
     cow.trim();
 
@@ -586,10 +587,10 @@ public class TestCopyOnWriteEdgeCases {
     for (ImmutableRoaringBitmap argument :
         new ImmutableRoaringBitmap[] {
           right,
-          right.toMutableRoaringBitmapCopyOnWrite(),
+          CopyOnWriteRoaringBitmap.fromImmutable(right),
           new ImmutableRoaringBitmap(serialize(right))
         }) {
-      CopyOnWriteRoaringBitmap receiver = left.toMutableRoaringBitmapCopyOnWrite();
+      CopyOnWriteRoaringBitmap receiver = CopyOnWriteRoaringBitmap.fromImmutable(left);
       receiver.or(argument);
       // writes to the receiver in containers that came from the argument
       receiver.add((1 << 16) | 10);
@@ -602,7 +603,7 @@ public class TestCopyOnWriteEdgeCases {
     }
     // writes to the argument after the or
     MutableRoaringBitmap argument = right.clone();
-    CopyOnWriteRoaringBitmap receiver = left.toMutableRoaringBitmapCopyOnWrite();
+    CopyOnWriteRoaringBitmap receiver = CopyOnWriteRoaringBitmap.fromImmutable(left);
     receiver.or(argument);
     MutableRoaringBitmap expected = MutableRoaringBitmap.or(left, right);
     argument.add((1 << 16) | 11);
@@ -610,5 +611,16 @@ public class TestCopyOnWriteEdgeCases {
     assertEquals(expected, receiver);
     assertTrue(receiver.validate());
     assertTrue(argument.validate());
+  }
+
+  @Test
+  public void testMutableBitmapCannotBeTheSource() {
+    MutableRoaringBitmap mutable = MutableRoaringBitmap.bitmapOf(1, 2, 3);
+    CopyOnWriteRoaringBitmap cow =
+        new ImmutableRoaringBitmap(serialize(mutable)).toMutableRoaringBitmapCopyOnWrite();
+    for (ImmutableRoaringBitmap source :
+        new ImmutableRoaringBitmap[] {mutable, mutable.toImmutableRoaringBitmap(), cow}) {
+      assertThrows(UnsupportedOperationException.class, source::toMutableRoaringBitmapCopyOnWrite);
+    }
   }
 }

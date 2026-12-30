@@ -2118,7 +2118,11 @@ public class ImmutableRoaringBitmap
    * This provides better performance for memory-mapped bitmaps that are used mostly
    * for read operations with occasional modifications.
    *
+   * This method is not supported when this bitmap is a {@link MutableRoaringBitmap}: the
+   * containers are shared, so later changes to the source could affect the result.
+   *
    * @return a mutable bitmap with copy-on-write semantics.
+   * @throws UnsupportedOperationException if this bitmap is a {@link MutableRoaringBitmap}
    */
   public CopyOnWriteRoaringBitmap toMutableRoaringBitmapCopyOnWrite() {
     return CopyOnWriteRoaringBitmap.fromImmutable(this);
