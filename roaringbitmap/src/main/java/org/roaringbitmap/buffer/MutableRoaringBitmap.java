@@ -1277,28 +1277,44 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
     final int hbLast = (BufferUtil.highbits(rangeEnd - 1));
     final int lbLast = (BufferUtil.lowbits(rangeEnd - 1));
 
+    // Inserting or removing one key at a time would shift the rest of the arrays each time.
+    // Instead, open a gap at dst for all the missing keys at once, and close what is left of it at
+    // the end. Containers are read at src and written at dst, and dst cannot overtake src.
+    final MutableRoaringArray array = getMappeableRoaringArray();
+    int dst = array.advanceUntil((char) hbStart, -1);
+    int last = array.advanceUntil((char) hbLast, dst - 1);
+    if (last < array.size && array.keys[last] == hbLast) {
+      last++;
+    }
+    final int missing = hbLast - hbStart + 1 - (last - dst);
+    if (missing > 0) {
+      array.openGap(dst, missing);
+    }
+    int src = dst + missing;
+    last += missing;
+
     for (int hb = hbStart; hb <= hbLast; ++hb) {
       // first container may contain partial range
       final int containerStart = (hb == hbStart) ? lbStart : 0;
       // last container may contain partial range
       final int containerLast = (hb == hbLast) ? lbLast : BufferUtil.maxLowBitAsInteger();
-      final int i = highLowContainer.getIndex((char) hb);
 
-      if (i >= 0) {
-        final MappeableContainer c =
-            highLowContainer.getContainerAtIndex(i).inot(containerStart, containerLast + 1);
-        if (!c.isEmpty()) {
-          getMappeableRoaringArray().setContainerAtIndex(i, c);
-        } else {
-          getMappeableRoaringArray().removeAtIndex(i);
+      final MappeableContainer c;
+      if (src < last && array.keys[src] == hb) {
+        c = array.values[src].inot(containerStart, containerLast + 1);
+        src++;
+        if (c.isEmpty()) {
+          continue;
         }
       } else {
-        getMappeableRoaringArray()
-            .insertNewKeyValueAt(
-                -i - 1,
-                (char) hb,
-                MappeableContainer.rangeOfOnes(containerStart, containerLast + 1));
+        c = MappeableContainer.rangeOfOnes(containerStart, containerLast + 1);
       }
+      array.keys[dst] = (char) hb;
+      array.values[dst] = c;
+      dst++;
+    }
+    if (dst < src) {
+      array.removeIndexRange(dst, src);
     }
   }
 
@@ -1406,21 +1422,16 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
           s1 = highLowContainer.getKeyAtIndex(pos1);
         } else { // s1 > s2
-          getMappeableRoaringArray()
-              .insertNewKeyValueAt(pos1, s2, x2.highLowContainer.getContainerAtIndex(pos2).clone());
-          pos1++;
-          length1++;
-          pos2++;
-          if (pos2 == length2) {
-            break main;
-          }
-          s2 = x2.highLowContainer.getKeyAtIndex(pos2);
+          // source-only insert: bulk-merge the rest (insert per key would be quadratic)
+          getMappeableRoaringArray().mergeBulk(
+              x2.highLowContainer, pos1, pos1, pos2, MutableRoaringArray.MERGE_LAZY_OR_KEEP_TYPE);
+          return;
         }
       }
     }
@@ -1459,7 +1470,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -1510,7 +1521,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -1661,9 +1672,19 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
   }
 
   /**
-   * Use a run-length encoding where it is estimated as more space efficient
+   * Use a run-length encoding where it is more space efficient, and an array or bitmap
+   * encoding where it is not.
    *
-   * @return whether a change was applied
+   * <p>Mutating a bitmap that contains run containers (for example with {@code add},
+   * {@code remove}, {@code flip}, range additions or removals, or {@code limit}) does not always
+   * convert a run container back to an array or bitmap container when the runs stop being the
+   * most compact encoding. Such a container can then use more memory and serialized space than
+   * needed: in the worst case, the runs of one 65536-value chunk can take about 128 KiB where a
+   * bitmap container takes 8 KiB. Calling this method again after such mutations converts these
+   * containers back to their most compact encoding and recovers that space. Consider calling it
+   * before serializing a bitmap that was mutated since its last call.
+   *
+   * @return true if the bitmap contains at least one run container after the call
    */
   public boolean runOptimize() {
     boolean answer = false;
@@ -1724,6 +1745,23 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
   }
 
   /**
+   * Unsupported: a copy-on-write bitmap shares the containers of its source, so modifying this
+   * bitmap afterward could change or corrupt it. Only bitmaps that are not mutable can be
+   * the source. Use {@link #clone()} to copy a mutable bitmap.
+   *
+   * @return never returns normally
+   * @throws UnsupportedOperationException always
+   * @deprecated a mutable bitmap cannot be the source of a copy-on-write bitmap, use
+   *     {@link #clone()} instead.
+   */
+  @Deprecated
+  @Override
+  public CopyOnWriteRoaringBitmap toMutableRoaringBitmapCopyOnWrite() {
+    throw new UnsupportedOperationException(
+        "A mutable bitmap cannot be the source of a copy-on-write bitmap, use clone() instead");
+  }
+
+  /**
    * Recover allocated but unused memory.
    */
   @Override
@@ -1779,7 +1817,7 @@ public class MutableRoaringBitmap extends ImmutableRoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }

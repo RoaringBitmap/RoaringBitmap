@@ -5,6 +5,34 @@ import java.util.stream.IntStream;
 
 /**
  * A {@link BitSet} implementation based on {@link RoaringBitmap}.
+ *
+ * <p><b>Negative bit indices.</b> Unlike {@link BitSet}, this class does not throw an
+ * {@link IndexOutOfBoundsException} when a single-bit method gets a negative index. Like
+ * {@link RoaringBitmap}, it reads an {@code int} as an unsigned 32-bit value (see
+ * {@link Integer#toUnsignedLong(int)}), so {@code -1} stands for bit 4294967295 and
+ * {@code Integer.MIN_VALUE} for bit 2147483648. Thus:
+ *
+ * <ul>
+ *   <li>{@link #set(int)}, {@link #set(int, boolean)}, {@link #clear(int)} and {@link #get(int)}
+ *       accept a negative index and act on the matching bit above {@code Integer.MAX_VALUE}:
+ *       after {@code set(-1)}, {@code get(-1)} returns {@code true} and {@link #cardinality()}
+ *       counts the bit.</li>
+ *   <li>{@link #flip(int)} and the range methods {@link #set(int, int)},
+ *       {@link #set(int, int, boolean)}, {@link #clear(int, int)} and {@link #flip(int, int)}
+ *       throw an {@link IllegalArgumentException} when an index is negative. Negative indices
+ *       are not supported by {@link #get(int, int)} either.</li>
+ *   <li>Once such a bit is set, the results that are reported as an {@code int} can no longer
+ *       be told apart from the usual {@code BitSet} values: {@link #length()} is computed from
+ *       the largest bit as a signed value (with only bit 4294967295 set, it returns 0),
+ *       {@link #nextSetBit(int)} may return {@code -1} for bit 4294967295 rather than to say
+ *       that there is no set bit, and {@link #stream()} yields the bits in unsigned order, so
+ *       negative values come last.</li>
+ *   <li>{@link #toLongArray()} and {@link #toByteArray()} throw an
+ *       {@link IllegalArgumentException} when such a bit is set.</li>
+ * </ul>
+ *
+ * <p>Code that needs the {@code BitSet} contract for negative indices should check them before
+ * calling this class.
  */
 public class RoaringBitSet extends BitSet {
   private static final long serialVersionUID = 1L;

@@ -24,6 +24,7 @@ import java.util.Iterator;
 public final class ArrayContainer extends Container implements Cloneable {
   private static final int DEFAULT_INIT_SIZE = 4;
   private static final int ARRAY_LAZY_LOWERBOUND = 1024;
+  private static final int MAX_CARDINALITY_FOR_EAGER_OR = 65;
 
   static final int DEFAULT_MAX_SIZE = 4096; // containers with DEFAULT_MAX_SZE or less integers
   // should be ArrayContainers
@@ -300,7 +301,7 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public boolean contains(final char x) {
-    return Util.unsignedBinarySearch(content, 0, cardinality, x) >= 0;
+    return Util.searchForContains(content, cardinality, x) >= 0;
   }
 
   @Override
@@ -457,11 +458,7 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public int hashCode() {
-    int hash = 0;
-    for (int k = 0; k < cardinality; ++k) {
-      hash += 31 * hash + content[k];
-    }
-    return hash;
+    return ContainerHash.hashArray(content, cardinality);
   }
 
   @Override
@@ -564,6 +561,10 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public Container iand(RunContainer x) {
+    if (x.numberOfRuns() == 0) {
+      cardinality = 0;
+      return this;
+    }
     PeekableCharIterator it = x.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {
@@ -604,6 +605,9 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   @Override
   public Container iandNot(RunContainer x) {
+    if (x.numberOfRuns() == 0) {
+      return this;
+    }
     PeekableCharIterator it = x.getCharIterator();
     int removed = 0;
     for (int i = 0; i < cardinality; i++) {
@@ -860,7 +864,12 @@ public final class ArrayContainer extends Container implements Cloneable {
 
   void loadData(final BitmapContainer bitmapContainer) {
     this.cardinality = bitmapContainer.cardinality;
-    Util.fillArray(bitmapContainer.bitmap, content);
+    int words = bitmapContainer.bitmap.length;
+    int max = BitmapContainer.MAX_CAPACITY / 64;
+    if (words > max) {
+      words = max;
+    }
+    Util.fillArray(bitmapContainer.bitmap, content, words);
   }
 
   // for use in inot range known to be nonempty
@@ -982,6 +991,28 @@ public final class ArrayContainer extends Container implements Cloneable {
     final ArrayContainer value1 = this;
     int totalCardinality = value1.getCardinality() + value2.getCardinality();
     if (totalCardinality > DEFAULT_MAX_SIZE) {
+      ArrayContainer base = value1;
+      ArrayContainer additions = value2;
+      if (base.getCardinality() < additions.getCardinality()) {
+        base = value2;
+        additions = value1;
+      }
+      if (additions.getCardinality() <= MAX_CARDINALITY_FOR_EAGER_OR) {
+        if (additions.getCardinality() == 1
+            && base.getCardinality() <= DEFAULT_MAX_SIZE
+            && base.contains(additions.content[0])) {
+          return base.clone();
+        }
+        BitmapContainer answer = base.toBitmapContainer();
+        answer.ior(additions);
+        if (answer.getCardinality() <= DEFAULT_MAX_SIZE) {
+          return answer.toArrayContainer();
+        }
+        if (answer.isFull()) {
+          return RunContainer.full();
+        }
+        return answer;
+      }
       return toBitmapContainer().lazyIOR(value2).repairAfterLazy();
     }
     ArrayContainer answer = new ArrayContainer(totalCardinality);
@@ -1067,6 +1098,11 @@ public final class ArrayContainer extends Container implements Cloneable {
     } else {
       return -answer - 1;
     }
+  }
+
+  @Override
+  public int findIndex(char x) {
+    return Util.searchForContains(content, cardinality, x);
   }
 
   @Override

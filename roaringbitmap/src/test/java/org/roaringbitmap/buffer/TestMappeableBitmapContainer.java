@@ -27,9 +27,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.CharBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
+import java.util.Random;
 import java.util.stream.Stream;
 
 @Execution(ExecutionMode.CONCURRENT)
@@ -430,6 +432,172 @@ public class TestMappeableBitmapContainer {
     for (char i = 10; i < 8192; i++) {
       assertTrue(bc.contains(i));
     }
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnSlicedHeapBuffer() {
+    long[] backing = new long[2048];
+    backing[0] = 1L;
+    LongBuffer whole = LongBuffer.wrap(backing);
+    whole.position(1024);
+    whole.limit(2048);
+    LongBuffer slice = whole.slice();
+    fillFirstValues(slice, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(slice, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnDirectBuffer() {
+    LongBuffer direct =
+        ByteBuffer.allocateDirect(1024 * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).asLongBuffer();
+    fillFirstValues(direct, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(direct, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdOnLongerHeapArray() {
+    long[] backing = new long[2048];
+    backing[1024] = 1L;
+    LongBuffer view = LongBuffer.wrap(backing);
+    view.limit(1024);
+    fillFirstValues(view, 4097);
+    MappeableContainer converted = new MappeableBitmapContainer(view, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+  }
+
+  @Test
+  public void iremoveAtArrayThresholdWithAdvancedPosition() {
+    LongBuffer buffer = LongBuffer.allocate(1024);
+    fillFirstValues(buffer, 4097);
+    buffer.position(3);
+    MappeableContainer converted = new MappeableBitmapContainer(buffer, 4097).iremove(0, 1);
+    assertExclusiveRange(converted, 1, 4097);
+    assertEquals(3, buffer.position());
+  }
+
+  @Test
+  public void removeAtArrayThresholdCopiesSurvivors() {
+    int[][] ranges = {{0, 1}, {30, 200}, {64, 128}, {63, 65}, {0, 4097}, {4090, 4097}};
+    for (int[] range : ranges) {
+      assertCopiedRemoval(heapBitmap(4097), 4097, range[0], range[1]);
+      assertCopiedRemoval(directBitmap(4097), 4097, range[0], range[1]);
+      assertCopiedRemoval(slicedBitmap(4097), 4097, range[0], range[1]);
+      assertCopiedRemoval(longerBitmap(4097), 4097, range[0], range[1]);
+      assertCopiedRemoval(advancedBitmap(4097), 4097, range[0], range[1]);
+      assertCopiedRemoval(readOnlyBitmap(4097), 4097, range[0], range[1]);
+    }
+    assertCopiedRemoval(evenBitmap(), 4097, 0, 1);
+    assertCopiedRemoval(evenBitmap(), 4097, 100, 300);
+    assertCopiedRemoval(heapBitmap(5000), 5000, 0, 1000);
+  }
+
+  @Test
+  public void removeAboveArrayThresholdKeepsBitmap() {
+    assertCopiedRemoval(heapBitmap(5000), 5000, 0, 10);
+    assertCopiedRemoval(directBitmap(5000), 5000, 0, 10);
+  }
+
+  private static void assertCopiedRemoval(LongBuffer bitmap, int cardinality, int begin, int end) {
+    int position = bitmap.position();
+    MappeableBitmapContainer source = new MappeableBitmapContainer(bitmap, cardinality);
+    boolean[] original = new boolean[1 << 16];
+    int survivors = 0;
+    for (int i = 0; i < original.length; i++) {
+      if (source.contains((char) i)) {
+        original[i] = true;
+        if (i < begin || i >= end) {
+          survivors++;
+        }
+      }
+    }
+    MappeableContainer copied = source.remove(begin, end);
+    if (survivors <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      assertTrue(copied instanceof MappeableArrayContainer);
+    } else {
+      assertTrue(copied instanceof MappeableBitmapContainer);
+    }
+    assertEquals(survivors, copied.getCardinality());
+    assertEquals(cardinality, source.getCardinality());
+    assertEquals(position, bitmap.position());
+    for (int i = 0; i < original.length; i++) {
+      boolean keep = original[i] && (i < begin || i >= end);
+      assertEquals(keep, copied.contains((char) i), Integer.toString(i));
+      assertEquals(original[i], source.contains((char) i), Integer.toString(i));
+    }
+  }
+
+  private static LongBuffer heapBitmap(int count) {
+    LongBuffer bitmap = LongBuffer.allocate(1024);
+    fillFirstValues(bitmap, count);
+    return bitmap;
+  }
+
+  private static LongBuffer directBitmap(int count) {
+    LongBuffer bitmap =
+        ByteBuffer.allocateDirect(1024 * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).asLongBuffer();
+    fillFirstValues(bitmap, count);
+    return bitmap;
+  }
+
+  private static LongBuffer slicedBitmap(int count) {
+    long[] backing = new long[2048];
+    backing[0] = -1L;
+    LongBuffer whole = LongBuffer.wrap(backing);
+    whole.position(1024);
+    whole.limit(2048);
+    LongBuffer slice = whole.slice();
+    fillFirstValues(slice, count);
+    return slice;
+  }
+
+  private static LongBuffer longerBitmap(int count) {
+    long[] backing = new long[2048];
+    backing[1024] = -1L;
+    LongBuffer view = LongBuffer.wrap(backing);
+    view.limit(1024);
+    fillFirstValues(view, count);
+    return view;
+  }
+
+  private static LongBuffer advancedBitmap(int count) {
+    LongBuffer bitmap = heapBitmap(count);
+    bitmap.position(3);
+    return bitmap;
+  }
+
+  private static LongBuffer readOnlyBitmap(int count) {
+    return heapBitmap(count).asReadOnlyBuffer();
+  }
+
+  private static LongBuffer evenBitmap() {
+    LongBuffer bitmap = LongBuffer.allocate(1024);
+    for (int i = 0; i < 4097; i++) {
+      int value = i * 2;
+      int word = value >>> 6;
+      bitmap.put(word, bitmap.get(word) | (1L << value));
+    }
+    return bitmap;
+  }
+
+  private static void fillFirstValues(LongBuffer bitmap, int count) {
+    for (int i = 0; i < count; i++) {
+      int word = i >>> 6;
+      bitmap.put(word, bitmap.get(word) | (1L << i));
+    }
+  }
+
+  private static void assertExclusiveRange(MappeableContainer container, int from, int to) {
+    assertTrue(container instanceof MappeableArrayContainer);
+    assertEquals(to - from, container.getCardinality());
+    for (int i = from; i < to; i++) {
+      assertTrue(container.contains((char) i), Integer.toString(i));
+    }
+    if (from > 0) {
+      assertFalse(container.contains((char) (from - 1)));
+    }
+    assertFalse(container.contains((char) to));
   }
 
   @Test
@@ -1218,5 +1386,132 @@ public class TestMappeableBitmapContainer {
     assertTrue(result.contains((char) 1));
     assertTrue(result.contains((char) 1000));
     assertEquals(array.getCardinality(), result.content.limit());
+  }
+
+  @Test
+  public void testContainsRunContainer_Issue887() {
+    MappeableContainer bc = new MappeableBitmapContainer().iadd(0, 10000).remove((char) 100);
+    assertTrue(bc instanceof MappeableBitmapContainer);
+    MappeableContainer rc = new MappeableRunContainer().add(90, 101);
+    assertTrue(rc instanceof MappeableRunContainer);
+    assertFalse(bc.contains(rc));
+    assertTrue(bc.contains(new MappeableRunContainer().add(90, 100)));
+  }
+
+  @Test
+  public void testContainsRunContainerEndingAtMax_Issue887() {
+    MappeableContainer bc = new MappeableBitmapContainer().iadd(0, 65535);
+    assertTrue(bc instanceof MappeableBitmapContainer);
+    assertFalse(bc.contains(new MappeableRunContainer().add(65530, 65536)));
+    assertTrue(bc.contains(new MappeableRunContainer().add(65530, 65535)));
+    bc = bc.add((char) 65535);
+    assertTrue(bc.contains(new MappeableRunContainer().add(65530, 65536)));
+  }
+
+  private static long[] randomRunsBitmap(Random r, int iter) {
+    long[] words = new long[1024];
+    int nranges = r.nextInt(200);
+    for (int k = 0; k < nranges; k++) {
+      int s = r.nextInt(65536);
+      int e = Math.min(s + 1 + r.nextInt(700), 65536);
+      org.roaringbitmap.Util.setBitmapRange(words, s, e);
+    }
+    if (iter % 3 == 0) {
+      for (int i = r.nextInt(1024); i < 1024; i += 1 + r.nextInt(40)) {
+        words[i] = r.nextLong();
+      }
+    }
+    if (iter % 7 == 0) {
+      words[1023] |= 1L << 63;
+    }
+    if (iter % 11 == 0) {
+      words[0] |= 1L;
+    }
+    return words;
+  }
+
+  private static int bruteForceNumberOfRuns(long[] words) {
+    int runs = 0;
+    boolean prev = false;
+    for (int i = 0; i < 65536; i++) {
+      boolean cur = (words[i >>> 6] & (1L << i)) != 0;
+      if (cur && !prev) {
+        runs++;
+      }
+      prev = cur;
+    }
+    return runs;
+  }
+
+  private static long[] spacedRunsBitmap(Random r) {
+    // runs spread evenly, around the ~2048 runs threshold
+    long[] words = new long[1024];
+    int nruns = 1 + r.nextInt(5000);
+    int step = 65536 / nruns;
+    int maxLen = 1 + r.nextInt(step);
+    for (int k = 0; k < nruns; k++) {
+      int l = Math.max(Math.min(1 + r.nextInt(maxLen), step - 1), 1);
+      int s = k * step + r.nextInt(step - l + 1);
+      org.roaringbitmap.Util.setBitmapRange(words, s, s + l);
+    }
+    return words;
+  }
+
+  private static MappeableBitmapContainer mappeable(long[] words, boolean direct) {
+    int card = org.roaringbitmap.Util.cardinalityInBitmapRange(words, 0, 65536);
+    LongBuffer lb;
+    if (direct) {
+      lb = java.nio.ByteBuffer.allocateDirect(8 * 1024).asLongBuffer();
+      lb.put(words);
+      lb.flip();
+    } else {
+      lb = LongBuffer.wrap(words.clone());
+    }
+    return new MappeableBitmapContainer(lb, card);
+  }
+
+  @Test
+  public void numberOfRunsBruteForce() {
+    Random r = new Random(2);
+    for (int iter = 0; iter < 2000; iter++) {
+      long[] words = randomRunsBitmap(r, iter);
+      int expected = bruteForceNumberOfRuns(words);
+      for (boolean direct : new boolean[] {false, true}) {
+        MappeableBitmapContainer bc = mappeable(words, direct);
+        assertEquals(expected, bc.numberOfRuns(), "iter " + iter + " direct " + direct);
+        for (int limit : new int[] {0, 1, 100, 2047, 40000}) {
+          int got = bc.numberOfRunsUpTo(limit);
+          if (expected <= limit) {
+            assertEquals(expected, got, "iter " + iter + " limit " + limit);
+          } else {
+            assertTrue(got > limit && got <= expected, "iter " + iter + " limit " + limit);
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  public void runOptimizeChoiceAroundThreshold() {
+    Random r = new Random(3);
+    for (int iter = 0; iter < 3000; iter++) {
+      long[] words = spacedRunsBitmap(r);
+      int runs = bruteForceNumberOfRuns(words);
+      for (boolean direct : new boolean[] {false, true}) {
+        MappeableBitmapContainer bc = mappeable(words, direct);
+        int card = bc.getCardinality();
+        MappeableContainer c = bc.runOptimize();
+        boolean expectRun =
+            MappeableRunContainer.serializedSizeInBytes(runs) < bc.getArraySizeInBytes();
+        assertEquals(
+            expectRun, c instanceof MappeableRunContainer, "iter " + iter + " runs " + runs);
+        assertEquals(card, c.getCardinality(), "iter " + iter);
+        if (expectRun) {
+          assertEquals(runs, ((MappeableRunContainer) c).numberOfRuns(), "iter " + iter);
+        } else {
+          assertTrue(c == bc, "iter " + iter);
+        }
+      }
+    }
   }
 }

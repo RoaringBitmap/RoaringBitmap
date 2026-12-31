@@ -2,6 +2,7 @@ package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.SeededTestData.TestDataSet.testCase;
 
@@ -12,6 +13,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
@@ -80,6 +85,75 @@ public class TestFastAggregation {
     assertFalse(bResult.contains(1));
     assertTrue(bResult.contains(2));
     assertFalse(bResult.contains(3));
+  }
+
+  // Words past the container must not become part of the intersection.
+  @Test
+  public void workShyAndIgnoresSpareBufferWords() {
+    RoaringBitmap left = new RoaringBitmap();
+    RoaringBitmap right = new RoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      left.add(i);
+      right.add(i);
+    }
+    long[] buffer = new long[1025];
+    buffer[1024] = -1L;
+    RoaringBitmap result = FastAggregation.workShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    result = FastAggregation.workAndMemoryShyAnd(buffer, left, right);
+    assertEquals(left, result);
+
+    // More than 4096 values stay in a bitmap container. The spare word is not a bit.
+    RoaringBitmap denseLeft = new RoaringBitmap();
+    RoaringBitmap denseRight = new RoaringBitmap();
+    denseLeft.add(0L, 6000L);
+    denseRight.add(0L, 6000L);
+    buffer[1024] = -1L;
+    assertEquals(denseLeft, FastAggregation.workShyAnd(buffer, denseLeft, denseRight));
+    assertEquals(denseLeft, FastAggregation.workAndMemoryShyAnd(buffer, denseLeft, denseRight));
+  }
+
+  // One workspace is refilled for every shared key, including a buffer that is not 1024 words.
+  @Test
+  public void workShyAndReusesWorkspaceAcrossKeys() {
+    RoaringBitmap[] bitmaps = new RoaringBitmap[4];
+    for (int i = 0; i < bitmaps.length; i++) {
+      bitmaps[i] = new RoaringBitmap();
+      bitmaps[i].add(0L, 4096L);
+    }
+    for (int key = 1; key < 32; key++) {
+      int value = key << 16;
+      for (RoaringBitmap bitmap : bitmaps) {
+        bitmap.add(value);
+      }
+    }
+    RoaringBitmap expected = FastAggregation.naive_and(bitmaps);
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1025], bitmaps));
+    assertEquals(expected, FastAggregation.workShyAnd(new long[1024], bitmaps));
+    assertEquals(expected, FastAggregation.workAndMemoryShyAnd(new long[1024], bitmaps));
+  }
+
+  // A longer buffer is the caller's key bitmap. The next call must not keep the previous
+  // intersection.
+  @Test
+  public void workShyAndOversizedBufferCanBeReused() {
+    RoaringBitmap[] first = new RoaringBitmap[4];
+    RoaringBitmap[] second = new RoaringBitmap[4];
+    for (int i = 0; i < 4; i++) {
+      first[i] = new RoaringBitmap();
+      second[i] = new RoaringBitmap();
+      first[i].add(0L, 4096L);
+      second[i].add(100L, 200L);
+    }
+    long[] buffer = new long[1025];
+    assertEquals(FastAggregation.naive_and(first), FastAggregation.workShyAnd(buffer, first));
+    Arrays.fill(buffer, 0L);
+    assertEquals(FastAggregation.naive_and(second), FastAggregation.workShyAnd(buffer, second));
+    Arrays.fill(buffer, 0L);
+    assertEquals(
+        FastAggregation.naive_and(first), FastAggregation.workAndMemoryShyAnd(buffer, first));
   }
 
   @Test
@@ -314,5 +388,130 @@ public class TestFastAggregation {
     result.add(5_000);
     assertEquals(RoaringBitmap.bitmapOf(100, 101, 102, 103, 104, 5_000), result);
     assertEquals(RoaringBitmap.bitmapOf(100, 101, 102, 103, 104), runs);
+  }
+
+  private static List<RoaringBitmap> readBitmapsPerLine(String resourceName) throws IOException {
+    List<RoaringBitmap> bitmaps = new ArrayList<>();
+    try (BufferedReader reader =
+        new BufferedReader(
+            new InputStreamReader(TestAdversarialInputs.openInputstream(resourceName), "UTF-8"))) {
+      for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+        if (!line.isEmpty()) {
+          bitmaps.add(
+              RoaringBitmap.bitmapOf(
+                  Arrays.stream(line.split(",")).mapToInt(Integer::parseInt).toArray()));
+        }
+      }
+    }
+    return bitmaps;
+  }
+
+  @Test
+  public void testIssue330() throws IOException {
+    // from the Go library: sparse inputs over keys 16-24 with runs
+    List<RoaringBitmap> bitmaps = readBitmapsPerLine("/testdata/issue330.txt");
+    assertEquals(3, bitmaps.size());
+    for (RoaringBitmap bitmap : bitmaps) {
+      bitmap.runOptimize();
+      assertTrue(bitmap.validate());
+    }
+    RoaringBitmap b0 = bitmaps.get(0);
+    RoaringBitmap b1 = bitmaps.get(1);
+    RoaringBitmap b2 = bitmaps.get(2);
+    assertEquals(0, FastAggregation.and(b0, b1).getCardinality());
+    assertEquals(0, FastAggregation.and(b0, b2).getCardinality());
+    assertEquals(0, FastAggregation.and(b1, b2).getCardinality());
+    RoaringBitmap chained = RoaringBitmap.or(b0, b1);
+    chained.or(b2);
+    assertEquals(1040, chained.getCardinality());
+    assertTrue(chained.validate());
+    RoaringBitmap[][] orders = {{b0, b1, b2}, {b2, b1, b0}};
+    for (RoaringBitmap[] order : orders) {
+      for (RoaringBitmap result :
+          new RoaringBitmap[] {
+            FastAggregation.or(order),
+            FastAggregation.horizontal_or(order),
+            FastAggregation.priorityqueue_or(order),
+            FastAggregation.naive_or(order),
+            ParallelAggregation.or(order)
+          }) {
+        assertEquals(chained, result);
+        assertTrue(result.validate());
+      }
+    }
+  }
+
+  @Test
+  public void testIssue178() {
+    // from the Go library: one value per container
+    RoaringBitmap r1 =
+        RoaringBitmap.bitmapOf(
+            3585028, 65901253, 143441994, 211160474, 286511937, 356744840, 434332509, 502812785,
+            576097614, 646557334, 714794241, 775083485, 833704249, 889329147, 941367043);
+    RoaringBitmap r2 =
+        RoaringBitmap.bitmapOf(
+            17883, 54494426, 113908938, 174519827, 235465665, 296685741, 357644666, 420192495,
+            476104304, 523046142, 577855081, 634889665, 692460635, 751350463, 809989192, 863494316,
+            919127240);
+    assertEquals(32, FastAggregation.or(r1, r2).getCardinality());
+    assertEquals(32, FastAggregation.horizontal_or(r1, r2).getCardinality());
+    assertEquals(32, FastAggregation.priorityqueue_or(r1, r2).getCardinality());
+    assertEquals(32, ParallelAggregation.or(r1, r2).getCardinality());
+  }
+
+  @Test
+  public void unionThatFillsAContainerBecomesARunContainer() {
+    // from CRoaring's test_full_bitset_union_becomes_run
+    RoaringBitmap evens = new RoaringBitmap();
+    RoaringBitmap odds = new RoaringBitmap();
+    for (int i = 0; i < 65536; i += 2) {
+      evens.add(i);
+      odds.add(i + 1);
+    }
+    RoaringBitmap inPlace = evens.clone();
+    inPlace.or(odds);
+    RoaringBitmap[] results = {
+      inPlace,
+      RoaringBitmap.or(evens, odds),
+      FastAggregation.or(evens, odds, odds),
+      FastAggregation.horizontal_or(evens, odds, odds),
+      FastAggregation.priorityqueue_or(evens, odds, odds),
+      ParallelAggregation.or(evens, odds, odds)
+    };
+    for (RoaringBitmap result : results) {
+      assertEquals(65536, result.getLongCardinality());
+      assertEquals(1, result.getContainerCount());
+      assertTrue(result.getContainerPointer().isRunContainer());
+      assertTrue(result.validate());
+    }
+  }
+
+  @Test
+  public void priorityQueueOrAcceptsSubtypeArray() {
+    // the runtime type of the varargs array is FastRankRoaringBitmap[]
+    FastRankRoaringBitmap[] bitmaps = new FastRankRoaringBitmap[4];
+    for (int i = 0; i < bitmaps.length; i++) {
+      bitmaps[i] = new FastRankRoaringBitmap();
+      bitmaps[i].add((long) i, i + 10L);
+      bitmaps[i].add(100_000 * i);
+    }
+    RoaringBitmap expected = FastAggregation.naive_or(bitmaps);
+    assertEquals(expected, FastAggregation.priorityqueue_or(bitmaps));
+  }
+
+  @Test
+  public void priorityQueueSingleInputReturnsCopy() {
+    RoaringBitmap input = RoaringBitmap.bitmapOf(1, 2, 3);
+    RoaringBitmap[] results = {
+      FastAggregation.priorityqueue_or(input),
+      FastAggregation.priorityqueue_or(Arrays.asList(input).iterator()),
+      FastAggregation.priorityqueue_xor(input)
+    };
+    for (RoaringBitmap result : results) {
+      assertNotSame(input, result);
+      assertEquals(input, result);
+      result.add(10);
+      assertEquals(RoaringBitmap.bitmapOf(1, 2, 3), input);
+    }
   }
 }

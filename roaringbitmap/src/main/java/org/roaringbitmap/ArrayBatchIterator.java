@@ -43,7 +43,7 @@ public final class ArrayBatchIterator implements ContainerBatchIterator {
 
   @Override
   public void advanceIfNeeded(char target) {
-    int position = unsignedBinarySearch(array.content, 0, array.getCardinality(), target);
+    int position = unsignedBinarySearch(array.content, index, array.getCardinality(), target);
     this.index = position < 0 ? (-position - 1) : position;
   }
 

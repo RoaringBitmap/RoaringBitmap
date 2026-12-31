@@ -21,6 +21,10 @@ import java.io.ObjectOutput;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * RoaringBitmap, a compressed alternative to the BitSet.
@@ -1764,13 +1768,12 @@ public class RoaringBitmap
    */
   @Override
   public boolean contains(final int x) {
-    final char hb = Util.highbits(x);
-    int index = highLowContainer.getContainerIndex(hb);
+    final RoaringArray hlc = highLowContainer;
+    int index = Util.searchForContains(hlc.keys, hlc.size, Util.highbits(x));
     if (index < 0) {
       return false;
     }
-    final Container c = highLowContainer.getContainerAtIndex(index);
-    return c.contains(Util.lowbits(x));
+    return hlc.values[index].contains(Util.lowbits(x));
   }
 
   /**
@@ -1873,7 +1876,9 @@ public class RoaringBitmap
    * data.
    *
    * After loading this RoaringBitmap, you can advance to the rest of the data (if there
-   * is more) by setting bbf.position(bbf.position() + bitmap.serializedSizeInBytes());
+   * is more) by setting bbf.position(bbf.position() + RoaringBitmap.portableDeserializeSize(bbf)).
+   * Prefer this over bitmap.serializedSizeInBytes(), which gives the size the bitmap would be
+   * written back to and can differ for bytes written elsewhere.
    *
    * Note that the input ByteBuffer is effectively copied (with the slice operation) so you should
    * expect the provided ByteBuffer to remain unchanged.
@@ -1887,6 +1892,26 @@ public class RoaringBitmap
     } catch (InvalidRoaringFormat cookie) {
       throw cookie.toIOException(); // we convert it to an IOException
     }
+  }
+
+  /**
+   * Returns how many bytes {@link #deserialize(ByteBuffer)} reads for the bitmap serialized at the
+   * buffer's position, without deserializing it, so that a serialized bitmap can be stepped over:
+   * for example a bucket of the portable 64-bit format. Only the headers and the run counts
+   * are read; like the deserializer, it ignores the optional offset table. The buffer's position,
+   * limit and byte order are unchanged.
+   *
+   * <p>This is the equivalent of {@code roaring_bitmap_portable_deserialize_size} in CRoaring: it
+   * returns 0 if the bytes between the position and the limit do not hold a serialized bitmap.
+   *
+   * <p>A non-zero result does not mean that the bitmap is valid. When deserializing from an
+   * untrusted source, call {@link #validate()} after deserialization.
+   *
+   * @param buffer the serialized bitmap, from its position to its limit
+   * @return the size in bytes of the serialized bitmap, or 0 if there is none
+   */
+  public static int portableDeserializeSize(ByteBuffer buffer) {
+    return RoaringArray.portableDeserializeSize(buffer);
   }
 
   @Override
@@ -1980,26 +2005,44 @@ public class RoaringBitmap
     final int hbLast = (Util.highbits(rangeEnd - 1));
     final int lbLast = (Util.lowbits(rangeEnd - 1));
 
-    // TODO:this can be accelerated considerably
+    // Inserting or removing one key at a time would shift the rest of the arrays each time.
+    // Instead, open a gap at dst for all the missing keys at once, and close what is left of it at
+    // the end. Containers are read at src and written at dst, and dst cannot overtake src.
+    final RoaringArray array = highLowContainer;
+    int dst = array.advanceUntil((char) hbStart, -1);
+    int last = array.advanceUntil((char) hbLast, dst - 1);
+    if (last < array.size && array.keys[last] == hbLast) {
+      last++;
+    }
+    final int missing = hbLast - hbStart + 1 - (last - dst);
+    if (missing > 0) {
+      array.openGap(dst, missing);
+    }
+    int src = dst + missing;
+    last += missing;
+
     for (int hb = hbStart; hb <= hbLast; ++hb) {
       // first container may contain partial range
       final int containerStart = (hb == hbStart) ? lbStart : 0;
       // last container may contain partial range
       final int containerLast = (hb == hbLast) ? lbLast : Util.maxLowBitAsInteger();
-      final int i = highLowContainer.getIndex((char) hb);
 
-      if (i >= 0) {
-        final Container c =
-            highLowContainer.getContainerAtIndex(i).inot(containerStart, containerLast + 1);
-        if (!c.isEmpty()) {
-          highLowContainer.setContainerAtIndex(i, c);
-        } else {
-          highLowContainer.removeAtIndex(i);
+      final Container c;
+      if (src < last && array.keys[src] == hb) {
+        c = array.values[src].inot(containerStart, containerLast + 1);
+        src++;
+        if (c.isEmpty()) {
+          continue;
         }
       } else {
-        highLowContainer.insertNewKeyValueAt(
-            -i - 1, (char) hb, Container.rangeOfOnes(containerStart, containerLast + 1));
+        c = Container.rangeOfOnes(containerStart, containerLast + 1);
       }
+      array.keys[dst] = (char) hb;
+      array.values[dst] = c;
+      dst++;
+    }
+    if (dst < src) {
+      array.removeIndexRange(dst, src);
     }
   }
 
@@ -2240,6 +2283,11 @@ public class RoaringBitmap
   }
 
   @Override
+  public BatchIterator getReverseBatchIterator() {
+    return new RoaringReverseBatchIterator(highLowContainer);
+  }
+
+  @Override
   public RoaringBatchIterator getBatchIterator() {
     return new RoaringBatchIterator(highLowContainer);
   }
@@ -2330,15 +2378,10 @@ public class RoaringBitmap
   }
 
   /**
-   * Compute the hashCode() of this bitmap.
+   * Compute the hash code of this bitmap.
    *
-   * For performance reasons, this method deliberately violates the
-   * Java contract regarding hashCode/equals in the following manner:
-   * If the two bitmaps are equal *and* they have the same
-   * hasRunCompression() result, then they have the same hashCode().
-   *
-   * Thus, for the Java contract to be satisfied, you should either
-   * call runOptimize() on all your bitmaps, or on none of your bitmaps.
+   * Equal bitmaps have the same hash code, whether or not their runs are compressed. The value may
+   * change from one release to the next.
    *
    * @return the hash code
    */
@@ -2448,21 +2491,16 @@ public class RoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
           s1 = highLowContainer.getKeyAtIndex(pos1);
         } else {
-          highLowContainer.insertNewKeyValueAt(
-              pos1, s2, x2.highLowContainer.getContainerAtIndex(pos2).clone());
-          pos1++;
-          length1++;
-          pos2++;
-          if (pos2 == length2) {
-            break main;
-          }
-          s2 = x2.highLowContainer.getKeyAtIndex(pos2);
+          // source-only insert: bulk-merge the rest (insert per key would be quadratic)
+          highLowContainer.mergeBulk(
+              x2.highLowContainer, pos1, pos1, pos2, RoaringArray.MERGE_LAZY_OR_KEEP_TYPE);
+          return;
         }
       }
     }
@@ -2500,7 +2538,7 @@ public class RoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -2575,7 +2613,7 @@ public class RoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }
@@ -2589,6 +2627,83 @@ public class RoaringBitmap
     }
     if (pos1 == length1) {
       highLowContainer.appendCopy(x2.highLowContainer, pos2, length2);
+    }
+  }
+
+  /**
+   * In-place bitwise OR (union) operation with a serialized bitmap, without deserializing it into
+   * a RoaringBitmap. The current bitmap is modified.
+   * See format specification at https://github.com/RoaringBitmap/RoaringFormatSpec
+   *
+   * The serialized bitmap starts at the position of the ByteBuffer. As with
+   * {@link #deserialize(ByteBuffer)}, limit() need not indicate the end of the serialized data,
+   * and the byte order of the ByteBuffer does not matter. The content, position, limit and byte
+   * order of the ByteBuffer are unchanged, and the current bitmap keeps no reference to it.
+   *
+   * The input may come from an untrusted source: it is entirely checked before the current bitmap
+   * is modified, and there is no need to call {@link #validate()}. The inputs that are accepted
+   * are those for which {@link #deserialize(ByteBuffer)} succeeds and {@link #validate()} returns
+   * true; as with these methods, the offset table and the cardinality given in the header for a
+   * run container are ignored. The content of the ByteBuffer must not change during the call.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void or(ByteBuffer serialized) throws IOException {
+    highLowContainer.or(openSerialized(serialized));
+  }
+
+  /**
+   * In-place bitwise AND (intersection) operation with a serialized bitmap, without
+   * deserializing it into a RoaringBitmap. The current bitmap is modified.
+   *
+   * The ByteBuffer is used, checked and left unchanged as with {@link #or(ByteBuffer)}: the
+   * input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void and(ByteBuffer serialized) throws IOException {
+    highLowContainer.and(openSerialized(serialized));
+  }
+
+  /**
+   * In-place bitwise ANDNOT (difference) operation with a serialized bitmap, without
+   * deserializing it into a RoaringBitmap. The current bitmap is modified.
+   *
+   * The ByteBuffer is used, checked and left unchanged as with {@link #or(ByteBuffer)}: the
+   * input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void andNot(ByteBuffer serialized) throws IOException {
+    highLowContainer.andNot(openSerialized(serialized));
+  }
+
+  /**
+   * In-place bitwise XOR (symmetric difference) operation with a serialized bitmap, without
+   * deserializing it into a RoaringBitmap. The current bitmap is modified.
+   *
+   * The ByteBuffer is used, checked and left unchanged as with {@link #or(ByteBuffer)}: the
+   * input may come from an untrusted source.
+   *
+   * @param serialized the serialized bitmap (can be mapped, direct, array backed etc.)
+   * @throws IOException if the input is not a valid serialized bitmap: the current bitmap is then
+   *     unchanged
+   */
+  public void xor(ByteBuffer serialized) throws IOException {
+    highLowContainer.xor(openSerialized(serialized));
+  }
+
+  private static SerializedContainers openSerialized(ByteBuffer serialized) throws IOException {
+    try {
+      return new SerializedContainers(serialized);
+    } catch (InvalidRoaringFormat invalid) {
+      throw invalid.toIOException(); // we convert it to an IOException
     }
   }
 
@@ -2652,6 +2767,32 @@ public class RoaringBitmap
       }
     }
     return size;
+  }
+
+  /**
+   * Returns the zero-based index of x in unsigned sorted order, or -1 if x is absent.
+   * Unlike {@link #rankLong(int)}, this distinguishes absent values without a separate
+   * {@link #contains(int)} call. The index counts the present unsigned values smaller than x.
+   *
+   * @param x value to find, interpreted as an unsigned integer
+   * @return the index of x as a long, or -1
+   * @see #select(int)
+   */
+  public long findIndex(int x) {
+    int containerIndex =
+        Util.searchForContains(highLowContainer.keys, highLowContainer.size, Util.highbits(x));
+    if (containerIndex < 0) {
+      return -1;
+    }
+    int index = highLowContainer.getContainerAtIndex(containerIndex).findIndex(Util.lowbits(x));
+    if (index < 0) {
+      return -1;
+    }
+    long result = index;
+    for (int i = 0; i < containerIndex; i++) {
+      result += highLowContainer.getContainerAtIndex(i).getCardinality();
+    }
+    return result;
   }
 
   @Override
@@ -2824,9 +2965,19 @@ public class RoaringBitmap
   }
 
   /**
-   * Use a run-length encoding where it is more space efficient
+   * Use a run-length encoding where it is more space efficient, and an array or bitmap
+   * encoding where it is not.
    *
-   * @return whether a change was applied
+   * <p>Mutating a bitmap that contains run containers (for example with {@code add},
+   * {@code remove}, {@code flip}, range additions or removals, or {@code limit}) does not always
+   * convert a run container back to an array or bitmap container when the runs stop being the
+   * most compact encoding. Such a container can then use more memory and serialized space than
+   * needed: in the worst case, the runs of one 65536-value chunk can take about 128 KiB where a
+   * bitmap container takes 8 KiB. Calling this method again after such mutations converts these
+   * containers back to their most compact encoding and recovers that space. Consider calling it
+   * before serializing a bitmap that was mutated since its last call.
+   *
+   * @return true if the bitmap contains at least one run container after the call
    */
   public boolean runOptimize() {
     boolean answer = false;
@@ -3037,6 +3188,37 @@ public class RoaringBitmap
       container = highLowContainer.getContainerAtIndex(containerIndex);
       bit = container.previousAbsentValue((char) ((1 << 16) - 1));
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The sign is the high bit of the first and last container keys. Those keys decide {@code
+   * SORTED} without reading a container.
+   */
+  @Override
+  public IntStream stream() {
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (highKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfInt spliterator =
+        Spliterators.spliterator(
+            new ImmutableBitmapDataProvider.RoaringOfInt(getIntIterator()),
+            getLongCardinality(),
+            characteristics);
+    return StreamSupport.intStream(spliterator, false);
+  }
+
+  // Keys at or above 0x8000 hold negative ints.
+  private boolean highKeysShareSign() {
+    int size = highLowContainer.size();
+    if (size == 0) {
+      return true;
+    }
+    char firstKey = highLowContainer.getKeyAtIndex(0);
+    char lastKey = highLowContainer.getKeyAtIndex(size - 1);
+    return (firstKey < 0x8000) == (lastKey < 0x8000);
   }
 
   @Override
@@ -3408,7 +3590,7 @@ public class RoaringBitmap
           s1 = highLowContainer.getKeyAtIndex(pos1);
           s2 = x2.highLowContainer.getKeyAtIndex(pos2);
         } else if (s1 < s2) {
-          pos1++;
+          pos1 = highLowContainer.advanceUntil(s2, pos1);
           if (pos1 == length1) {
             break main;
           }

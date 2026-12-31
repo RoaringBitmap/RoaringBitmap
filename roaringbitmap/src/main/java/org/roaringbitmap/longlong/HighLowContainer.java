@@ -3,6 +3,7 @@ package org.roaringbitmap.longlong;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import org.roaringbitmap.Container;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.art.Art;
 import org.roaringbitmap.art.BranchNode;
 import org.roaringbitmap.art.ContainerIterator;
@@ -28,6 +29,7 @@ public class HighLowContainer {
     art = new Art();
     containers = new Containers();
   }
+
   @Override
   public HighLowContainer clone() {
     HighLowContainer cloned = new HighLowContainer();
@@ -54,6 +56,7 @@ public class HighLowContainer {
       return new ContainerWithIndex(container, containerIdx);
     }
   }
+
   /**
    * search the container by the given 48 bit high part key
    * @param highPart the 48 bit key array
@@ -142,6 +145,19 @@ public class HighLowContainer {
   }
 
   /**
+   * True when the bitmap is empty or the first and last high keys have the same sign. The sign is
+   * the high bit of the key. The low 16 bits are not read.
+   */
+  boolean highKeysShareSign() {
+    if (isEmpty()) {
+      return true;
+    }
+    byte firstKey = art.first().getKeyBytes()[0];
+    byte lastKey = art.last().getKeyBytes()[0];
+    return (firstKey >= 0) == (lastKey >= 0);
+  }
+
+  /**
    * Gets the first value in the array
    * @return the first value in the array
    * @throws NoSuchElementException if empty
@@ -171,6 +187,28 @@ public class HighLowContainer {
     byte[] high = lastNode.getKeyBytes();
     char low = (char) container.last();
     return LongUtils.toLong(high, low);
+  }
+
+  /**
+   * Validate the content. Useful after deserialization.
+   *
+   * It checks that the tree of keys is well formed (see {@link Art#validate(Containers)}), that
+   * the keys and the containers correspond one to one, and that each container is consistent with
+   * its type.
+   *
+   * @return true if the content is valid
+   */
+  public boolean validate() {
+    if (!art.validate(containers)) {
+      return false;
+    }
+    ContainerIterator containerIterator = containers.iterator();
+    while (containerIterator.hasNext()) {
+      if (!containerIterator.next().validate()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -228,13 +266,18 @@ public class HighLowContainer {
   public void deserialize(ByteBuffer buffer) throws IOException {
     ByteBuffer byteBuffer =
         buffer.order() == LITTLE_ENDIAN ? buffer : buffer.slice().order(LITTLE_ENDIAN);
-    clear();
     byte emptyTag = byteBuffer.get();
     if (emptyTag == EMPTY_TAG) {
+      clear();
       return;
     }
-    art.deserializeArt(byteBuffer);
-    containers.deserialize(byteBuffer);
+    // Install both together. A failure leaves this container unchanged.
+    Art newArt = new Art();
+    Containers newContainers = new Containers();
+    newArt.deserializeArt(byteBuffer);
+    newContainers.deserialize(byteBuffer);
+    art = newArt;
+    containers = newContainers;
   }
 
   /**
@@ -273,13 +316,18 @@ public class HighLowContainer {
    * @throws IOException indicate the io exception happened
    */
   public void deserialize(DataInput dataInput) throws IOException {
-    clear();
     byte emptyTag = dataInput.readByte();
     if (emptyTag == EMPTY_TAG) {
+      clear();
       return;
     }
-    art.deserializeArt(dataInput);
-    containers.deserialize(dataInput);
+    // Install both together. A failure leaves this container unchanged.
+    Art newArt = new Art();
+    Containers newContainers = new Containers();
+    newArt.deserializeArt(dataInput);
+    newContainers.deserialize(dataInput);
+    art = newArt;
+    containers = newContainers;
   }
 
   /**
@@ -295,14 +343,10 @@ public class HighLowContainer {
     int hashCode = 0;
     KeyIterator keyIterator = highKeyIterator();
     while (keyIterator.hasNext()) {
-      byte[] key = keyIterator.next();
-      int result = 1;
-      for (byte element : key) {
-        result = 31 * result + element;
-      }
+      long key = LongUtils.toLong(keyIterator.next());
       long containerIdx = keyIterator.currentContainerIdx();
       Container container = containers.getContainer(containerIdx);
-      hashCode = 31 * hashCode + result + container.hashCode();
+      hashCode = 31 * hashCode + ContainerHash.hashEntry(key, container.hashCode());
     }
     return hashCode;
   }

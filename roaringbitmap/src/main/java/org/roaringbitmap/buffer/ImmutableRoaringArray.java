@@ -4,17 +4,15 @@
 
 package org.roaringbitmap.buffer;
 
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.InvalidRoaringFormat;
 
 import java.io.DataOutput;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
 import java.nio.LongBuffer;
-import java.nio.channels.Channels;
-import java.nio.channels.WritableByteChannel;
 import java.util.NoSuchElementException;
 
 /**
@@ -153,7 +151,23 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
 
   @Override
   public int getContainerIndex(char x) {
-    return unsignedBinarySearch(x);
+    // Lower-bound search (see Util.searchForContains) over (key, cardinality - 1)
+    // pairs, hence the 4-byte stride. Returns -1 when the key is absent.
+    final int start = getStartOfKeys();
+    int low = 0;
+    int high = size;
+    while (high - low > 32) {
+      final int middle = (low + high) >>> 1;
+      if (buffer.getChar(start + 4 * middle) < x) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    while (low < high && buffer.getChar(start + 4 * low) < x) {
+      low++;
+    }
+    return (low < size && buffer.getChar(start + 4 * low) == x) ? low : -1;
   }
 
   @Override
@@ -295,8 +309,37 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
 
   @Override
   public Boolean validate() {
+    // the constructor ends the buffer after the last container, wherever the input places it,
+    // so the header and the other containers have to be checked against that limit
+    final int limit = buffer.limit();
+    // logically we cannot have more than (1<<16) containers.
+    if (limit < 4 || size < 0 || size > (1 << 16)) {
+      return false;
+    }
+    final boolean hasrun = hasRunCompression();
+    // containers are located through the offset table (when present), which must therefore
+    // agree with the sequential layout used by the other readers of the format
+    int expectedOffset = headerSize(hasrun);
+    if (expectedOffset > limit) {
+      return false;
+    }
     for (int k = 0; k < size; ++k) {
       if (k > 0 && getKey(k - 1) >= getKey(k)) {
+        return false;
+      }
+      if (getOffsetContainer(k, hasrun) != expectedOffset) {
+        return false;
+      }
+      if (isRunContainer(k, hasrun)) {
+        if (expectedOffset + 2 > limit) {
+          return false;
+        }
+        expectedOffset +=
+            BufferUtil.getSizeInBytesFromCardinalityEtc(0, buffer.getChar(expectedOffset), true);
+      } else {
+        expectedOffset += BufferUtil.getSizeInBytesFromCardinalityEtc(getCardinality(k), 0, false);
+      }
+      if (expectedOffset > limit) {
         return false;
       }
       MappeableContainer container = getContainerAtIndex(k);
@@ -372,8 +415,8 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
 
   @Override
   public boolean equals(Object o) {
-    if (o instanceof ImmutableRoaringArray) {
-      ImmutableRoaringArray srb = (ImmutableRoaringArray) o;
+    if (o instanceof PointableRoaringArray) {
+      PointableRoaringArray srb = (PointableRoaringArray) o;
       if (srb.size() != this.size()) {
         return false;
       }
@@ -386,7 +429,10 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
         if (!cp.getContainer().equals(cpo.getContainer())) {
           return false;
         }
+        cp.advance();
+        cpo.advance();
       }
+      return true;
     }
     return false;
   }
@@ -396,8 +442,8 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
     MappeableContainerPointer cp = this.getContainerPointer();
     int hashvalue = 0;
     while (cp.hasContainer()) {
-      int th = cp.key() * 0xF0F0F0 + cp.getContainer().hashCode();
-      hashvalue = 31 * hashvalue + th;
+      hashvalue =
+          31 * hashvalue + ContainerHash.hashEntry(cp.key(), cp.getContainer().hashCode());
       cp.advance();
     }
     return hashvalue;
@@ -454,10 +500,14 @@ public final class ImmutableRoaringArray implements PointableRoaringArray {
     if (buffer.hasArray()) {
       out.write(buffer.array(), buffer.arrayOffset(), buffer.limit());
     } else {
+      // Copy through DataOutput. A channel would close the caller.
       ByteBuffer tmp = buffer.duplicate();
       tmp.position(0);
-      try (WritableByteChannel channel = Channels.newChannel((OutputStream) out)) {
-        channel.write(tmp);
+      byte[] chunk = new byte[Math.min(8192, tmp.remaining())];
+      while (tmp.hasRemaining()) {
+        int length = Math.min(chunk.length, tmp.remaining());
+        tmp.get(chunk, 0, length);
+        out.write(chunk, 0, length);
       }
     }
   }

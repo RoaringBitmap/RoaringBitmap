@@ -3,6 +3,7 @@ package org.roaringbitmap.buffer;
 import static java.util.Arrays.copyOfRange;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import org.roaringbitmap.ContainerBatchIterator;
 import org.roaringbitmap.SeededTestData;
@@ -161,6 +162,31 @@ public class BufferContainerBatchIteratorTest {
               + container.getContainerName());
     }
     assertEquals(expectedValues.length, cardinality);
+  }
+
+  public static Stream<Arguments> containersForAdvanceAfterBatch() {
+    return Stream.of(
+            new MappeableArrayContainer(63, 67),
+            new MappeableBitmapContainer(63, 67),
+            new MappeableRunContainer(63, 67))
+        .map(container -> Arguments.of(container.getContainerName(), container));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("containersForAdvanceAfterBatch")
+  public void testAdvanceIfNeededAfterBatch(String type, MappeableContainer container) {
+    for (char target : new char[] {0, 63, 64, 65}) {
+      ContainerBatchIterator it = container.getBatchIterator();
+      int[] buffer = new int[2];
+      assertEquals(2, it.next(0, buffer));
+      assertArrayEquals(new int[] {63, 64}, buffer);
+      it.advanceIfNeeded(target);
+      assertEquals(2, it.next(0, buffer));
+      assertArrayEquals(new int[] {65, 66}, buffer);
+      assertFalse(it.hasNext());
+      it.advanceIfNeeded((char) 0);
+      assertFalse(it.hasNext());
+    }
   }
 
   private MappeableContainer createContainer(int[] expectedValues) {

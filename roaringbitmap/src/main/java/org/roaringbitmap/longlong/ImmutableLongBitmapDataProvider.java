@@ -72,11 +72,22 @@ public interface ImmutableLongBitmapDataProvider {
   LongIterator getReverseLongIterator();
 
   /**
-   * @return an Ordered, Distinct, Sorted and Sized IntStream in ascending order
+   * Returns an ordered, distinct and sized stream of the values in {@link #getLongIterator()}
+   * order.
+   *
+   * <p>{@code Roaring64Bitmap}, and a {@code Roaring64NavigableMap} that stores unsigned longs,
+   * walk the values in unsigned order. A {@code Roaring64NavigableMap} constructed for signed longs
+   * walks them in signed order. The stream is sorted when this order is the signed natural order:
+   * always for that signed map, and for an unsigned bitmap when it is empty or its first and last
+   * values have the same sign.
+   *
+   * @return the values in iterator order
    */
   default LongStream stream() {
-    int characteristics =
-        Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SORTED | Spliterator.SIZED;
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (isEmpty() || (first() >= 0) == (last() >= 0)) {
+      characteristics |= Spliterator.SORTED;
+    }
     Spliterator.OfLong x =
         Spliterators.spliterator(
             new RoaringOfLong(getLongIterator()), getLongCardinality(), characteristics);

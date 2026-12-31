@@ -670,6 +670,36 @@ public final class BufferUtil {
   }
 
   /**
+   * Look for value k in the sorted buffer in the range [0,end) and return its index, or -1 if it
+   * is absent. Tuned for membership queries, see {@link Util#searchForContains(char[], int,
+   * char)}.
+   *
+   * @param array buffer where we search
+   * @param end last index (exclusive)
+   * @param k value we search for
+   * @return index of k, or -1
+   */
+  public static int searchForContains(final CharBuffer array, final int end, final char k) {
+    if (isBackedBySimpleArray(array)) {
+      return Util.searchForContains(array.array(), end, k);
+    }
+    int low = 0;
+    int high = end;
+    while (high - low > 32) {
+      final int middle = (low + high) >>> 1;
+      if (array.get(middle) < k) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    while (low < high && array.get(low) < k) {
+      low++;
+    }
+    return (low < end && array.get(low) == k) ? low : -1;
+  }
+
+  /**
    * Look for value k in buffer in the range [begin,end). If the value is found, return its index.
    * If not, return -(i+1) where i is the index where the value would be inserted. The buffer is
    * assumed to contain sorted values where chars are interpreted as unsigned integers.
@@ -702,6 +732,13 @@ public final class BufferUtil {
     return branchyUnsignedBinarySearch(array, position, begin, end, k);
   }
 
+  // The buffer position is not necessarily the first value.
+  private static void copyFromIndexZero(CharBuffer set, int length, char[] buffer) {
+    CharBuffer fromStart = set.duplicate();
+    fromStart.position(0);
+    fromStart.get(buffer, 0, length);
+  }
+
   protected static int unsignedDifference(
       final CharBuffer set1,
       final int length1,
@@ -711,7 +748,7 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
@@ -761,6 +798,17 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(long[] bitmap, CharBuffer array, int length) {
+    return intersectArrayIntoBitmap(bitmap, bitmap.length, array, length);
+  }
+
+  // bitmapWords is the visible prefix. A LongBuffer limit can be shorter than the array.
+  private static int intersectArrayIntoBitmap(
+      long[] bitmap, int bitmapWords, CharBuffer array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set.
+      Arrays.fill(bitmap, 0, bitmapWords, 0L);
+      return 0;
+    }
     int lastWordIndex = 0;
     int wordIndex = 0;
     long word = 0L;
@@ -780,8 +828,8 @@ public final class BufferUtil {
       bitmap[wordIndex] &= word;
       cardinality += Long.bitCount(bitmap[lastWordIndex]);
     }
-    if (wordIndex < bitmap.length) {
-      Arrays.fill(bitmap, wordIndex + 1, bitmap.length, 0L);
+    if (wordIndex < bitmapWords) {
+      Arrays.fill(bitmap, wordIndex + 1, bitmapWords, 0L);
     }
     return cardinality;
   }
@@ -794,8 +842,21 @@ public final class BufferUtil {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(LongBuffer bitmap, CharBuffer array, int length) {
-    if (isBackedBySimpleArray(bitmap)) {
-      return intersectArrayIntoBitmap(bitmap.array(), array, length);
+    if (length == 0) {
+      // An empty array leaves no bits set. array() can be longer than the view,
+      // including a zero-limit buffer whose offset is still zero.
+      clearVisibleWords(bitmap);
+      return 0;
+    }
+    // A wrapped array can be longer than the buffer's limit. Clearing the array
+    // would wipe the caller's spare words and rewrite that suffix on every key.
+    if (isBackedBySimpleArray(bitmap) && bitmap.position() == 0) {
+      long[] raw = bitmap.array();
+      int words = bitmap.limit();
+      if (words == raw.length) {
+        return intersectArrayIntoBitmap(raw, array, length);
+      }
+      return intersectArrayIntoBitmap(raw, words, array, length);
     }
     int lastWordIndex = 0;
     int wordIndex = 0;
@@ -830,6 +891,16 @@ public final class BufferUtil {
     return cardinality;
   }
 
+  private static void clearVisibleWords(LongBuffer bitmap) {
+    if (bitmap.hasArray() && bitmap.arrayOffset() == 0) {
+      Arrays.fill(bitmap.array(), 0, bitmap.limit(), 0L);
+      return;
+    }
+    for (int i = 0; i < bitmap.limit(); i++) {
+      bitmap.put(i, 0L);
+    }
+  }
+
   protected static int unsignedExclusiveUnion2by2(
       final CharBuffer set1,
       final int length1,
@@ -839,11 +910,11 @@ public final class BufferUtil {
     int pos = 0;
     int k1 = 0, k2 = 0;
     if (0 == length2) {
-      set1.get(buffer, 0, length1);
+      copyFromIndexZero(set1, length1, buffer);
       return length1;
     }
     if (0 == length1) {
-      set2.get(buffer, 0, length2);
+      copyFromIndexZero(set2, length2, buffer);
       return length2;
     }
     char s1 = set1.get(k1);
@@ -1195,7 +1266,14 @@ public final class BufferUtil {
     if (numContainers == 0) {
       return new char[0];
     }
-    return BitSetUtil.arrayContainerBufferOf(0, words.length, numContainers, words);
+    // Keys are 16-bit. Words past a container are not keys, even if the caller
+    // buffer is longer.
+    int keyWords = words.length;
+    int maxWords = org.roaringbitmap.BitmapContainer.MAX_CAPACITY / 64;
+    if (keyWords > maxWords) {
+      keyWords = maxWords;
+    }
+    return BitSetUtil.arrayContainerBufferOf(0, keyWords, numContainers, words);
   }
 
   /**

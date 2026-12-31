@@ -6,13 +6,21 @@ import static org.roaringbitmap.RandomisedTestData.ITERATIONS;
 import static org.roaringbitmap.RandomisedTestData.randomBitmap;
 import static org.roaringbitmap.Util.toUnsignedLong;
 
+import org.roaringbitmap.longlong.Roaring64Bitmap;
+
 import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -647,5 +655,238 @@ public class Fuzzer {
               RoaringBitmap workShy = FastAggregation.and(bitmaps);
               assertEquals(naive, workShy);
             });
+  }
+
+  @FunctionalInterface
+  interface SerializedOperation {
+    void apply(RoaringBitmap bitmap, ByteBuffer serialized) throws IOException;
+  }
+
+  private static byte[] serialize(RoaringBitmap bitmap) {
+    ByteBuffer buffer = ByteBuffer.allocate(bitmap.serializedSizeInBytes());
+    bitmap.serialize(buffer);
+    return buffer.array();
+  }
+
+  private static RoaringBitmap applySerialized(
+      SerializedOperation operation, RoaringBitmap l, RoaringBitmap r) {
+    RoaringBitmap result = l.clone();
+    try {
+      operation.apply(result, ByteBuffer.wrap(serialize(r)));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return result;
+  }
+
+  /**
+   * Applies the operation to a serialized bitmap with a few changed bits: it must be accepted if
+   * and only if it is valid once deserialized, and the bitmap must be unchanged otherwise.
+   */
+  private static boolean handlesCorruption(
+      SerializedOperation operation,
+      BiFunction<RoaringBitmap, RoaringBitmap, RoaringBitmap> expected,
+      RoaringBitmap l,
+      RoaringBitmap r) {
+    byte[] bytes = serialize(r);
+    ThreadLocalRandom random = ThreadLocalRandom.current();
+    // the headers are small: target them half of the time
+    int bound = random.nextBoolean() ? bytes.length : Math.min(bytes.length, 64);
+    for (int i = random.nextInt(1, 4); i > 0; --i) {
+      bytes[random.nextInt(bound)] ^= (byte) (1 << random.nextInt(8));
+    }
+    RoaringBitmap deserialized = new RoaringBitmap();
+    boolean valid;
+    try {
+      deserialized.deserialize(ByteBuffer.wrap(bytes));
+      valid = deserialized.validate();
+    } catch (IOException | RuntimeException e) {
+      valid = false;
+    }
+    RoaringBitmap result = l.clone();
+    try {
+      operation.apply(result, ByteBuffer.wrap(bytes));
+    } catch (IOException e) {
+      return !valid && result.equals(l);
+    }
+    return valid && result.validate() && result.equals(expected.apply(l, deserialized));
+  }
+
+  @Test
+  public void orSerializedInvariance() {
+    verifyInvariance(
+        "orSerializedInvariance",
+        (l, r) -> RoaringBitmap.or(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::or, l, r));
+  }
+
+  @Test
+  public void orCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "orCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) -> handlesCorruption(RoaringBitmap::or, (a, b) -> RoaringBitmap.or(a, b), l, r));
+  }
+
+  @Test
+  public void andSerializedInvariance() {
+    verifyInvariance(
+        "andSerializedInvariance",
+        (l, r) -> RoaringBitmap.and(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::and, l, r));
+  }
+
+  @Test
+  public void andCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "andCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) -> handlesCorruption(RoaringBitmap::and, (a, b) -> RoaringBitmap.and(a, b), l, r));
+  }
+
+  @Test
+  public void andNotSerializedInvariance() {
+    verifyInvariance(
+        "andNotSerializedInvariance",
+        (l, r) -> RoaringBitmap.andNot(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::andNot, l, r));
+  }
+
+  @Test
+  public void andNotCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "andNotCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) ->
+            handlesCorruption(RoaringBitmap::andNot, (a, b) -> RoaringBitmap.andNot(a, b), l, r));
+  }
+
+  @Test
+  public void xorSerializedInvariance() {
+    verifyInvariance(
+        "xorSerializedInvariance",
+        (l, r) -> RoaringBitmap.xor(l, r),
+        (l, r) -> applySerialized(RoaringBitmap::xor, l, r));
+  }
+
+  @Test
+  public void xorCorruptedSerializedInvariance() {
+    verifyInvariance(
+        "xorCorruptedSerializedInvariance",
+        (l, r) -> true,
+        1 << 4,
+        (l, r) -> handlesCorruption(RoaringBitmap::xor, (a, b) -> RoaringBitmap.xor(a, b), l, r));
+  }
+
+  @FunctionalInterface
+  interface PortableOperation {
+    void apply(Roaring64Bitmap bitmap, ByteBuffer serialized) throws IOException;
+  }
+
+  /** The containers of the bitmap, in 64-bit buckets of 32 keys. */
+  private static Roaring64Bitmap to64(RoaringBitmap bitmap) {
+    Roaring64Bitmap result = new Roaring64Bitmap();
+    ContainerPointer pointer = bitmap.getContainerPointer();
+    while (pointer.getContainer() != null) {
+      long high = ((long) (pointer.key() >>> 5) << 32) | ((pointer.key() & 31) << 16);
+      RoaringBitmap container = new RoaringBitmap();
+      container.append((char) 0, pointer.getContainer());
+      container.forEach((IntConsumer) low -> result.addLong(high | low));
+      pointer.advance();
+    }
+    result.runOptimize();
+    return result;
+  }
+
+  private static byte[] serializePortable(Roaring64Bitmap bitmap) {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try {
+      bitmap.serializePortable(new DataOutputStream(bytes));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return bytes.toByteArray();
+  }
+
+  /** As handlesCorruption, for the portable 64-bit format; the bits change half of the time. */
+  private static boolean handlesPortable(
+      PortableOperation operation,
+      BinaryOperator<Roaring64Bitmap> expected,
+      RoaringBitmap l,
+      RoaringBitmap r) {
+    Roaring64Bitmap left = to64(l);
+    byte[] bytes = serializePortable(to64(r));
+    ThreadLocalRandom random = ThreadLocalRandom.current();
+    // the headers are small: target the first ones half of the time
+    int bound = random.nextBoolean() ? bytes.length : Math.min(bytes.length, 64);
+    for (int i = random.nextBoolean() ? 0 : random.nextInt(1, 4); i > 0; --i) {
+      bytes[random.nextInt(bound)] ^= (byte) (1 << random.nextInt(8));
+    }
+    Roaring64Bitmap deserialized = new Roaring64Bitmap();
+    ByteBuffer reference = ByteBuffer.wrap(bytes);
+    boolean valid;
+    try {
+      deserialized.deserializePortable(reference);
+      valid = deserialized.validate();
+    } catch (IOException | RuntimeException e) {
+      valid = false;
+    }
+    Roaring64Bitmap result = left.clone();
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    try {
+      operation.apply(result, buffer);
+    } catch (IOException e) {
+      return !valid && buffer.position() == 0 && result.equals(left);
+    }
+    return valid
+        && buffer.position() == reference.position()
+        && result.validate()
+        && result.equals(expected.apply(left, deserialized));
+  }
+
+  @Test
+  public void orPortableInvariance() {
+    verifyInvariance(
+        "orPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(Roaring64Bitmap::orPortable, (a, b) -> Roaring64Bitmap.or(a, b), l, r));
+  }
+
+  @Test
+  public void andPortableInvariance() {
+    verifyInvariance(
+        "andPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(
+                Roaring64Bitmap::andPortable, (a, b) -> Roaring64Bitmap.and(a, b), l, r));
+  }
+
+  @Test
+  public void andNotPortableInvariance() {
+    verifyInvariance(
+        "andNotPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(
+                Roaring64Bitmap::andNotPortable, (a, b) -> Roaring64Bitmap.andNot(a, b), l, r));
+  }
+
+  @Test
+  public void xorPortableInvariance() {
+    verifyInvariance(
+        "xorPortableInvariance",
+        (l, r) -> true,
+        1 << 6,
+        (l, r) ->
+            handlesPortable(
+                Roaring64Bitmap::xorPortable, (a, b) -> Roaring64Bitmap.xor(a, b), l, r));
   }
 }

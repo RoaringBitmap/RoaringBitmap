@@ -15,4 +15,32 @@ public class RoaringBitmapPrivate {
   public static void repairAfterLazy(RoaringBitmap r) {
     r.repairAfterLazy();
   }
+
+  /**
+   * Intersection cardinality as a long. {@link RoaringBitmap#andCardinality} stores the sum in an
+   * int, so a high of 2^31 or more common values becomes negative and a full high becomes zero.
+   */
+  public static long andCardinality(RoaringBitmap x1, RoaringBitmap x2) {
+    long answer = 0;
+    final int length1 = x1.highLowContainer.size(), length2 = x2.highLowContainer.size();
+    int pos1 = 0, pos2 = 0;
+
+    while (pos1 < length1 && pos2 < length2) {
+      final char s1 = x1.highLowContainer.getKeyAtIndex(pos1);
+      final char s2 = x2.highLowContainer.getKeyAtIndex(pos2);
+      if (s1 == s2) {
+        answer +=
+            x1.highLowContainer
+                .getContainerAtIndex(pos1)
+                .andCardinality(x2.highLowContainer.getContainerAtIndex(pos2));
+        ++pos1;
+        ++pos2;
+      } else if (s1 < s2) {
+        pos1 = x1.highLowContainer.advanceUntil(s2, pos1);
+      } else {
+        pos2 = x2.highLowContainer.advanceUntil(s1, pos2);
+      }
+    }
+    return answer;
+  }
 }

@@ -24,6 +24,11 @@ import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.PrimitiveIterator;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * ImmutableRoaringBitmap provides a compressed immutable (cannot be modified) bitmap. It is meant
@@ -1531,6 +1536,14 @@ public class ImmutableRoaringBitmap
   }
 
   @Override
+  public BatchIterator getReverseBatchIterator() {
+    return new RoaringReverseBatchIterator(
+        highLowContainer == null
+            ? null
+            : highLowContainer.getContainerPointer(highLowContainer.size() - 1));
+  }
+
+  @Override
   public BatchIterator getBatchIterator() {
     return new RoaringBatchIterator(null == highLowContainer ? null : getContainerPointer());
   }
@@ -1633,15 +1646,10 @@ public class ImmutableRoaringBitmap
   }
 
   /**
-   * Compute the hashCode() of this bitmap.
+   * Compute the hash code of this bitmap.
    *
-   * For performance reasons, this method deliberately violates the
-   * Java contract regarding hashCode/equals in the following manner:
-   * If the two bitmaps are equal *and* they have the same
-   * hasRunCompression() result, then they have the same hashCode().
-   *
-   * Thus, for the Java contract to be satisfied, you should either
-   * call runOptimize() on all your bitmaps, or on none of your bitmaps.
+   * Equal bitmaps have the same hash code, whether or not their runs are compressed. The value may
+   * change from one release to the next.
    *
    * @return the hash code
    */
@@ -1842,6 +1850,35 @@ public class ImmutableRoaringBitmap
             + "th value when the cardinality is "
             + this.getCardinality()
             + ".");
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The sign is the high bit of the first and last container keys. Those keys decide {@code
+   * SORTED} without reading a container.
+   */
+  @Override
+  public IntStream stream() {
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    if (highKeysShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfInt spliterator =
+        Spliterators.spliterator(
+            new StreamOfInt(getIntIterator()), getLongCardinality(), characteristics);
+    return StreamSupport.intStream(spliterator, false);
+  }
+
+  // Keys at or above 0x8000 hold negative ints.
+  private boolean highKeysShareSign() {
+    int size = highLowContainer.size();
+    if (size == 0) {
+      return true;
+    }
+    char firstKey = highLowContainer.getKeyAtIndex(0);
+    char lastKey = highLowContainer.getKeyAtIndex(size - 1);
+    return (firstKey < 0x8000) == (lastKey < 0x8000);
   }
 
   @Override
@@ -2081,7 +2118,11 @@ public class ImmutableRoaringBitmap
    * This provides better performance for memory-mapped bitmaps that are used mostly
    * for read operations with occasional modifications.
    *
+   * This method is not supported when this bitmap is a {@link MutableRoaringBitmap}: the
+   * containers are shared, so later changes to the source could affect the result.
+   *
    * @return a mutable bitmap with copy-on-write semantics.
+   * @throws UnsupportedOperationException if this bitmap is a {@link MutableRoaringBitmap}
    */
   public CopyOnWriteRoaringBitmap toMutableRoaringBitmapCopyOnWrite() {
     return CopyOnWriteRoaringBitmap.fromImmutable(this);
@@ -2130,5 +2171,27 @@ public class ImmutableRoaringBitmap
   @Override
   public int getContainerCount() {
     return highLowContainer.size();
+  }
+
+  /**
+   * Adapts {@link IntIterator} to the stream spliterator. The shared adapter lives in another
+   * package.
+   */
+  private static final class StreamOfInt implements PrimitiveIterator.OfInt {
+    private final IntIterator iterator;
+
+    StreamOfInt(IntIterator iterator) {
+      this.iterator = iterator;
+    }
+
+    @Override
+    public int nextInt() {
+      return iterator.next();
+    }
+
+    @Override
+    public boolean hasNext() {
+      return iterator.hasNext();
+    }
   }
 }

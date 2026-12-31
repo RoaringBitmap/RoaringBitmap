@@ -6,6 +6,8 @@ package org.roaringbitmap;
 
 import static java.lang.Long.numberOfTrailingZeros;
 
+import java.io.DataInput;
+import java.io.IOException;
 import java.util.Arrays;
 
 /**
@@ -18,6 +20,22 @@ public final class Util {
    * combine a binary search with a sequential search
    */
   public static final boolean USE_HYBRID_BINSEARCH = true;
+
+  /**
+   * Skips exactly n bytes of the input. {@link DataInput#skipBytes} may skip fewer bytes than
+   * requested (e.g., with a {@code javax.crypto.CipherInputStream}); the remaining bytes are
+   * then consumed one at a time.
+   *
+   * @param in the input
+   * @param n the number of bytes to skip
+   * @throws java.io.EOFException if the input ends before n bytes are skipped
+   * @throws IOException if an I/O error occurs
+   */
+  public static void skipFully(DataInput in, int n) throws IOException {
+    for (int remaining = n - in.skipBytes(n); remaining > 0; remaining--) {
+      in.readByte();
+    }
+  }
 
   /**
    * Add value "offset" to all values in the container, producing
@@ -291,10 +309,14 @@ public final class Util {
   public static void fillArrayAND(
       final char[] container, final long[] bitmap1, final long[] bitmap2) {
     int pos = 0;
-    if (bitmap1.length != bitmap2.length) {
+    // A container is 1024 words. A longer array is caller scratch, not more bits.
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
+    int n1 = bitmap1.length < maxWords ? bitmap1.length : maxWords;
+    int n2 = bitmap2.length < maxWords ? bitmap2.length : maxWords;
+    if (n1 != n2) {
       throw new IllegalArgumentException("not supported");
     }
-    for (int k = 0; k < bitmap1.length; ++k) {
+    for (int k = 0; k < n1; ++k) {
       long bitset = bitmap1[k] & bitmap2[k];
       while (bitset != 0) {
         container[pos++] = (char) (k * 64 + numberOfTrailingZeros(bitset));
@@ -516,6 +538,11 @@ public final class Util {
    * @return the size of the intersection, i.e. how many bits still set in the bitmap
    */
   public static int intersectArrayIntoBitmap(long[] bitmap, char[] array, int length) {
+    if (length == 0) {
+      // An empty array leaves no bits set.
+      Arrays.fill(bitmap, 0L);
+      return 0;
+    }
     int lastWordIndex = 0;
     int wordIndex = 0;
     long word = 0L;
@@ -666,6 +693,34 @@ public final class Util {
     resetBitmapRange(bitmap, start, end);
     int cardafter = cardinalityInBitmapWordRange(bitmap, start, end);
     return cardafter - cardbefore;
+  }
+
+  /**
+   * Look for value k in the sorted array in the range [0,end) and return its index, or -1 if it
+   * is absent. This is tuned for membership queries: a plain lower-bound search (no early exit on
+   * equality, which is rarely taken and costs an extra branch per step), finished by a linear
+   * scan.
+   *
+   * @param array array where we search
+   * @param end last index (exclusive)
+   * @param k value we search for
+   * @return index of k, or -1
+   */
+  public static int searchForContains(final char[] array, final int end, final char k) {
+    int low = 0;
+    int high = end;
+    while (high - low > 32) {
+      final int middle = (low + high) >>> 1;
+      if (array[middle] < k) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    while (low < high && array[low] < k) {
+      low++;
+    }
+    return (low < end && array[low] == k) ? low : -1;
   }
 
   /**
@@ -884,9 +939,9 @@ public final class Util {
       final int length2,
       final char[] buffer) {
     final int THRESHOLD = 25;
-    if (set1.length * THRESHOLD < set2.length) {
+    if (length1 * THRESHOLD < length2) {
       return unsignedOneSidedGallopingIntersect2by2(set1, length1, set2, length2, buffer);
-    } else if (set2.length * THRESHOLD < set1.length) {
+    } else if (length2 * THRESHOLD < length1) {
       return unsignedOneSidedGallopingIntersect2by2(set2, length2, set1, length1, buffer);
     } else {
       return unsignedLocalIntersect2by2(set1, length1, set2, length2, buffer);
@@ -1170,21 +1225,13 @@ public final class Util {
   }
 
   /**
-   * Converts the argument to a {@code long} by an unsigned conversion. In an unsigned conversion to
-   * a {@code long}, the high-order 32 bits of the {@code long} are zero and the low-order 32 bits
-   * are equal to the bits of the integer argument.
-   *
-   * Consequently, zero and positive {@code int} values are mapped to a numerically equal
-   * {@code long} value and negative {@code
-   * int} values are mapped to a {@code long} value equal to the input plus 2<sup>32</sup>.
+   * Equivalent to {@link Integer#toUnsignedLong(int)}.
    *
    * @param x the value to convert to an unsigned {@code long}
    * @return the argument converted to {@code long} by an unsigned conversion
-   * @since 1.8
    */
-  // Duplicated from jdk8 Integer.toUnsignedLong
   public static long toUnsignedLong(int x) {
-    return ((long) x) & 0xffffffffL;
+    return Integer.toUnsignedLong(x);
   }
 
   /**
@@ -1258,7 +1305,14 @@ public final class Util {
     if (numContainers == 0) {
       return new char[0];
     }
-    return BitSetUtil.arrayContainerBufferOf(0, words.length, numContainers, words);
+    // Keys are 16-bit. Words past a container are not keys, even if the caller
+    // buffer is longer.
+    int keyWords = words.length;
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
+    if (keyWords > maxWords) {
+      keyWords = maxWords;
+    }
+    return BitSetUtil.arrayContainerBufferOf(0, keyWords, numContainers, words);
   }
 
   /**
@@ -1273,9 +1327,25 @@ public final class Util {
    * @param array container (should be sufficiently large)
    */
   public static void fillArray(long[] bitmap, final char[] array) {
+    fillArray(bitmap, array, bitmap.length);
+  }
+
+  /**
+   * Fill the array with set bits from the first {@code words} of {@code bitmap}.
+   *
+   * @param bitmap source bitmap
+   * @param array container (should be sufficiently large)
+   * @param words how many words to read. Words past a container are not bits.
+   */
+  public static void fillArray(long[] bitmap, final char[] array, int words) {
     int pos = 0;
     int base = 0;
-    for (int k = 0; k < bitmap.length; ++k) {
+    int maxWords = BitmapContainer.MAX_CAPACITY / 64;
+    int n = words < bitmap.length ? words : bitmap.length;
+    if (n > maxWords) {
+      n = maxWords;
+    }
+    for (int k = 0; k < n; ++k) {
       long bitset = bitmap[k];
       while (bitset != 0) {
         array[pos++] = (char) (base + numberOfTrailingZeros(bitset));

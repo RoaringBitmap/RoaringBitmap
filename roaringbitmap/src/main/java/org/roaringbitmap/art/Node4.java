@@ -109,11 +109,21 @@ public class Node4 extends BranchNode {
   @Override
   protected BranchNode insert(Node childNode, byte key) {
     if (this.count < 4) {
-      // insert leaf into current node
-      this.key = IntegerUtil.setByte(this.key, key, this.count);
-      this.children[this.count] = childNode;
-      this.count++;
-      insertionSort(this);
+      // The existing keys are sorted in unsigned order. Shift only the larger keys
+      // and their children, keeping the keys packed in the int.
+      int pos = count;
+      while (pos > 0) {
+        byte previous = getChildKey(pos - 1);
+        if (Byte.toUnsignedInt(previous) <= Byte.toUnsignedInt(key)) {
+          break;
+        }
+        this.key = IntegerUtil.setByte(this.key, previous, pos);
+        children[pos] = children[pos - 1];
+        pos--;
+      }
+      this.key = IntegerUtil.setByte(this.key, key, pos);
+      children[pos] = childNode;
+      count++;
       return this;
     } else {
       // grow to Node16
@@ -132,10 +142,8 @@ public class Node4 extends BranchNode {
     assert pos < count;
     count--;
     key = IntegerUtil.shiftLeftFromSpecifiedPosition(key, pos, (4 - pos - 1));
-    for (; pos < count; pos++) {
-      children[pos] = children[pos + 1];
-    }
-    children[pos] = null;
+    System.arraycopy(children, pos + 1, children, pos, count - pos);
+    children[count] = null;
     if (count == 1) {
       // shrink to the child node
       Node childNode = children[0];
@@ -145,7 +153,7 @@ public class Node4 extends BranchNode {
         byte thisPrefixLength = this.prefixLength();
         byte newLength = (byte) (childPrefixLength + thisPrefixLength + 1);
         byte[] newPrefix = new byte[newLength];
-        System.arraycopy(this.prefix, 0, newPrefix, 0,thisPrefixLength);
+        System.arraycopy(this.prefix, 0, newPrefix, 0, thisPrefixLength);
         newPrefix[thisPrefixLength] = IntegerUtil.firstByte(key);
         System.arraycopy(child.prefix, 0, newPrefix, thisPrefixLength + 1, childPrefixLength);
         child.prefix = newPrefix;
@@ -190,16 +198,5 @@ public class Node4 extends BranchNode {
   @Override
   public void replaceChildren(Node[] children) {
     System.arraycopy(children, 0, this.children, 0, count);
-  }
-
-  /**
-   * sort the key byte array of node4 type by the insertion sort algorithm.
-   *
-   * @param node4 node14 or node16
-   */
-  private static void insertionSort(Node4 node4) {
-    byte[] key = IntegerUtil.toBDBytes(node4.key);
-    byte[] sortedKey = sortSmallByteArray(key, node4.children, 0, node4.count - 1);
-    node4.key = IntegerUtil.fromBDBytes(sortedKey);
   }
 }

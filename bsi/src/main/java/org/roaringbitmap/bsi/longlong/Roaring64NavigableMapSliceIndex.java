@@ -9,8 +9,8 @@ import java.io.DataInputStream;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -334,18 +334,48 @@ public class Roaring64NavigableMapSliceIndex {
    */
   public void setValue(long columnId, long value) {
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedSliceMask());
   }
 
-  private void setValueInternal(long columnId, long value) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
-      if ((value & (1L << i)) > 0) {
-        this.bA[i].add(columnId);
-      } else {
-        this.bA[i].removeLong(columnId);
+  // Slices that never received a bit stay out of the mask. removeLong() allocates a
+  // key even when the slice does not hold the column.
+  private long populatedSliceMask() {
+    long mask = 0;
+    int depth = Math.min(this.bA.length, 64);
+    for (int i = 0; i < depth; i++) {
+      if (!this.bA[i].isEmpty()) {
+        mask |= 1L << i;
       }
     }
+    return mask;
+  }
+
+  private long setValueInternal(long columnId, long value, long populated) {
+    int depth = this.bA.length;
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    if (width > depth) {
+      width = depth;
+    }
+    long added = 0;
+    for (int i = 0; i < width; i++) {
+      if (((value >>> i) & 1L) != 0) {
+        this.bA[i].add(columnId);
+        added |= 1L << i;
+      }
+    }
+    // Clear the stored bits that the new value drops. A column missing from ebM can still
+    // have bits, as callers can edit the existence bitmap and the slices.
+    long pending = populated & ~value;
+    while (pending != 0) {
+      int i = Long.numberOfTrailingZeros(pending);
+      this.bA[i].removeLong(columnId);
+      pending &= pending - 1;
+    }
+    for (int i = 64; i < depth; i++) {
+      this.bA[i].removeLong(columnId);
+    }
     this.ebM.add(columnId);
+    return populated | added;
   }
 
   private void ensureCapacityInternal(long minValue, long maxValue) {
@@ -353,11 +383,15 @@ public class Roaring64NavigableMapSliceIndex {
       this.minValue = minValue;
       this.maxValue = maxValue;
       grow(64 - Long.numberOfLeadingZeros(maxValue));
-    } else if (this.minValue > minValue) {
-      this.minValue = minValue;
-    } else if (this.maxValue < maxValue) {
-      this.maxValue = maxValue;
-      grow(64 - Long.numberOfLeadingZeros(maxValue));
+    } else {
+      // A batch can move both ends. Only a higher maximum needs another slice.
+      if (this.minValue > minValue) {
+        this.minValue = minValue;
+      }
+      if (this.maxValue < maxValue) {
+        this.maxValue = maxValue;
+        grow(64 - Long.numberOfLeadingZeros(maxValue));
+      }
     }
   }
 
@@ -372,7 +406,7 @@ public class Roaring64NavigableMapSliceIndex {
 
     for (int i = newBitDepth - 1; i >= oldBitDepth; i--) {
       newBA[i] = new Roaring64NavigableMap();
-      //no need to runOptimize for new created empty bitmap
+      // no need to runOptimize for new created empty bitmap
     }
     this.bA = newBA;
   }
@@ -388,8 +422,9 @@ public class Roaring64NavigableMapSliceIndex {
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
     ensureCapacityInternal(minValue, maxValue);
+    long populated = populatedSliceMask();
     for (Pair<Long, Long> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      populated = setValueInternal(pair.getKey(), pair.getValue(), populated);
     }
   }
 
@@ -479,15 +514,15 @@ public class Roaring64NavigableMapSliceIndex {
       case EQ:
         return EQ;
       case NEQ:
-        return Roaring64NavigableMap.andNot(fixedFoundSet, EQ);
+        return Roaring64NavigableMap.andNot(Roaring64NavigableMap.and(this.ebM, fixedFoundSet), EQ);
       case GT:
         return Roaring64NavigableMap.and(GT, fixedFoundSet);
       case LT:
         return Roaring64NavigableMap.and(LT, fixedFoundSet);
       case LE:
-        return Roaring64NavigableMap.and(Roaring64NavigableMap.or(LT, EQ), fixedFoundSet);
+        return Roaring64NavigableMap.or(Roaring64NavigableMap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return Roaring64NavigableMap.and(Roaring64NavigableMap.or(GT, EQ), fixedFoundSet);
+        return Roaring64NavigableMap.or(Roaring64NavigableMap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }
@@ -604,6 +639,8 @@ public class Roaring64NavigableMapSliceIndex {
       case NEQ:
         if (minValue == maxValue) {
           return minValue == startOrValue ? empty : all;
+        } else if (startOrValue < minValue || startOrValue > maxValue) {
+          return all;
         }
 
         break;

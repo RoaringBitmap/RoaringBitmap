@@ -4,6 +4,7 @@
 package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,8 +20,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
@@ -1340,5 +1346,235 @@ public class TestContainer {
     ValidationRangeConsumer consumer = ValidationRangeConsumer.validate(expected);
     container.forAllInRange(start, end, consumer);
     assertEquals(expected.length, consumer.getNumberOfValuesConsumed());
+  }
+
+  private static Container containerOfType(int type, int[] values) {
+    // values must be sorted
+    switch (type) {
+      case 0:
+        char[] chars = new char[values.length];
+        for (int i = 0; i < values.length; i++) {
+          chars[i] = (char) values[i];
+        }
+        return new ArrayContainer(chars);
+      case 1:
+        Container bitmap = new BitmapContainer();
+        for (int v : values) {
+          bitmap = bitmap.add((char) v);
+        }
+        assertTrue(bitmap instanceof BitmapContainer);
+        return bitmap;
+      default:
+        Container run = new RunContainer();
+        for (int v : values) {
+          run = run.add((char) v);
+        }
+        assertTrue(run instanceof RunContainer);
+        return run;
+    }
+  }
+
+  private static int[] valuesWith(int[] values, int... extra) {
+    return IntStream.concat(IntStream.of(values), IntStream.of(extra)).sorted().toArray();
+  }
+
+  @Test
+  public void crossTypeEquality() {
+    // from CRoaring's container_comparison_unit.c (generic_equal_test); 0 = array, 1 = bitmap,
+    // 2 = run
+    int[] tens = IntStream.range(0, 100).map(i -> i * 10).toArray();
+    int[] full = IntStream.range(0, 65536).toArray();
+    int[] withoutFirst = IntStream.range(1, 65536).toArray();
+    int[] withoutSecond = IntStream.range(0, 65536).filter(i -> i != 1).toArray();
+    int[] withoutSecondToLast = IntStream.range(0, 65536).filter(i -> i != 65534).toArray();
+    int[] withoutLast = IntStream.range(0, 65535).toArray();
+    for (int t1 = 0; t1 < 3; t1++) {
+      for (int t2 = 0; t2 < 3; t2++) {
+        if (t1 + t2 == 1) {
+          // array and bitmap containers never compare equal: they hold disjoint cardinality ranges
+          // in a well-formed bitmap (CRoaring compares them by content)
+          continue;
+        }
+        String types = t1 + "/" + t2;
+        assertEquals(containerOfType(t1, new int[0]), containerOfType(t2, new int[0]), types);
+        assertEquals(containerOfType(t1, tens), containerOfType(t2, tens), types);
+        Container a = containerOfType(t1, valuesWith(tens, 273));
+        Container b = containerOfType(t2, tens);
+        assertNotEquals(a, b, types);
+        assertNotEquals(b, a, types);
+        b = containerOfType(t2, valuesWith(tens, 854));
+        assertNotEquals(a, b, types);
+        assertNotEquals(b, a, types);
+        a = containerOfType(t1, valuesWith(tens, 273, 854));
+        b = containerOfType(t2, valuesWith(tens, 273, 854));
+        assertEquals(a, b, types);
+        assertEquals(b, a, types);
+        assertEquals(containerOfType(t1, full), containerOfType(t2, full), types);
+        assertNotEquals(
+            containerOfType(t1, withoutFirst), containerOfType(t2, withoutSecond), types);
+        assertNotEquals(
+            containerOfType(t2, withoutSecond), containerOfType(t1, withoutFirst), types);
+        assertNotEquals(
+            containerOfType(t1, withoutSecondToLast), containerOfType(t2, withoutLast), types);
+        assertNotEquals(
+            containerOfType(t2, withoutLast), containerOfType(t1, withoutSecondToLast), types);
+      }
+    }
+  }
+
+  @Test
+  public void hashCodeDoesNotDependOnTheEncoding() {
+    for (BitSet values : hashCodeTestSets()) {
+      Container run = runContainer(values);
+      Container bitmap = bitmapContainer(values);
+      assertEquals(run, bitmap);
+      assertEquals(run.hashCode(), bitmap.hashCode());
+      if (values.cardinality() <= ArrayContainer.DEFAULT_MAX_SIZE) {
+        Container array = arrayContainer(values);
+        assertEquals(run, array);
+        assertEquals(run.hashCode(), array.hashCode());
+      }
+    }
+  }
+
+  @Test
+  public void hashCodeDependsOnEveryValue() {
+    // array and run containers used to hash only their last seven values or run bounds, and
+    // bitmap containers did not see the words that have all their bits set
+    Set<Integer> arrays = new HashSet<>();
+    Set<Integer> runs = new HashSet<>();
+    Set<Integer> bitmaps = new HashSet<>();
+    for (int i = 0; i < 900; i++) {
+      arrays.add(
+          arrayContainer(values(i, 20_000, 20_001, 20_002, 20_003, 20_004, 20_005, 20_006))
+              .hashCode());
+      BitSet firstRunDiffers = ranges(1_000, 1_050, 1_100, 1_150, 1_200, 1_250, 1_300, 1_350);
+      firstRunDiffers.set(i);
+      runs.add(runContainer(firstRunDiffers).hashCode());
+      bitmaps.add(bitmapContainer(ranges(64 * i, 64 * i + 6_400)).hashCode());
+    }
+    // 900 different containers of each kind: a good hash function leaves few collisions, if any
+    assertTrue(arrays.size() > 890);
+    assertTrue(runs.size() > 890);
+    assertTrue(bitmaps.size() > 890);
+  }
+
+  @Test
+  public void hashCodeSeesEveryValueAlone() {
+    // the 65536 singletons: we expect about half a collision with a random function
+    Set<Integer> hashes = new HashSet<>();
+    for (int i = 0; i < 65_536; i++) {
+      int hash = new ArrayContainer(new char[] {(char) i}).hashCode();
+      assertEquals(hash, new RunContainer(new char[] {(char) i, 0}, 1).hashCode());
+      hashes.add(hash);
+    }
+    assertTrue(hashes.size() > 65_525);
+  }
+
+  @Test
+  public void hashCodeOfAShortBitmapMatchesTheFullBitmap() {
+    long[] shortWords = new long[] {0x11L, 0x22L};
+    int cardinality = Long.bitCount(shortWords[0]) + Long.bitCount(shortWords[1]);
+    BitmapContainer shortBitmap = new BitmapContainer(shortWords, cardinality);
+    long[] fullWords = new long[1024];
+    fullWords[0] = shortWords[0];
+    fullWords[1] = shortWords[1];
+    BitmapContainer fullBitmap = new BitmapContainer(fullWords, cardinality);
+    assertEquals(fullBitmap.hashCode(), shortBitmap.hashCode());
+
+    Set<BitmapContainer> set = new HashSet<>();
+    set.add(shortBitmap);
+    assertTrue(set.contains(shortBitmap));
+    assertEquals(shortBitmap.hashCode(), shortBitmap.toMappeableContainer().hashCode());
+
+    long[] longer = Arrays.copyOf(fullWords, 1025);
+    longer[1024] = -1L;
+    assertEquals(fullBitmap.hashCode(), new BitmapContainer(longer, cardinality).hashCode());
+
+    LongBuffer direct =
+        ByteBuffer.allocateDirect(2 * Long.BYTES).order(ByteOrder.LITTLE_ENDIAN).asLongBuffer();
+    direct.put(0, shortWords[0]);
+    direct.put(1, shortWords[1]);
+    assertEquals(shortBitmap.hashCode(), ContainerHash.hashBitmap(direct));
+
+    LongBuffer longView = LongBuffer.wrap(longer);
+    assertEquals(fullBitmap.hashCode(), ContainerHash.hashBitmap(longView));
+  }
+
+  private static List<BitSet> hashCodeTestSets() {
+    Random random = new Random(1234);
+    BitSet allButOne = ranges(0, 65_536);
+    allButOne.clear(40_000);
+    BitSet alternating = new BitSet();
+    for (int i = 0; i < 20_000; i += 2) {
+      alternating.set(i);
+    }
+    BitSet sparse = new BitSet();
+    for (int i = 0; i < 100; i++) {
+      sparse.set(random.nextInt(65_536));
+    }
+    BitSet dense = new BitSet();
+    for (int i = 0; i < 30_000; i++) {
+      dense.set(random.nextInt(65_536));
+    }
+    BitSet manyRuns = new BitSet();
+    for (int i = 0; i < 500; i++) {
+      int start = random.nextInt(65_000);
+      manyRuns.set(start, start + 1 + random.nextInt(500));
+    }
+    return Arrays.asList(
+        values(0, 63, 64, 65_535),
+        ranges(60, 70, 100, 300), // runs across word boundaries
+        ranges(1, 3, 5, 9, 62, 66), // runs sharing a word
+        ranges(0, 65_536),
+        allButOne,
+        alternating,
+        sparse,
+        dense,
+        manyRuns);
+  }
+
+  private static BitSet values(int... values) {
+    BitSet set = new BitSet();
+    for (int value : values) {
+      set.set(value);
+    }
+    return set;
+  }
+
+  // the values in [bounds[0], bounds[1]), [bounds[2], bounds[3]), ...
+  private static BitSet ranges(int... bounds) {
+    BitSet set = new BitSet();
+    for (int i = 0; i + 1 < bounds.length; i += 2) {
+      set.set(bounds[i], bounds[i + 1]);
+    }
+    return set;
+  }
+
+  private static ArrayContainer arrayContainer(BitSet values) {
+    char[] content = new char[values.cardinality()];
+    int i = 0;
+    for (int value = values.nextSetBit(0); value >= 0; value = values.nextSetBit(value + 1)) {
+      content[i++] = (char) value;
+    }
+    return new ArrayContainer(content);
+  }
+
+  private static BitmapContainer bitmapContainer(BitSet values) {
+    return new BitmapContainer(Arrays.copyOf(values.toLongArray(), 1024), values.cardinality());
+  }
+
+  private static RunContainer runContainer(BitSet values) {
+    char[] valuesLengths = new char[2 * values.cardinality()];
+    int runs = 0;
+    int start = values.nextSetBit(0);
+    while (start >= 0) {
+      int end = values.nextClearBit(start);
+      valuesLengths[2 * runs] = (char) start;
+      valuesLengths[2 * runs + 1] = (char) (end - start - 1);
+      ++runs;
+      start = values.nextSetBit(end);
+    }
+    return new RunContainer(valuesLengths, runs);
   }
 }

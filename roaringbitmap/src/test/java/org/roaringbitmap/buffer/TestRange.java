@@ -1,5 +1,6 @@
 package org.roaringbitmap.buffer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -8,6 +9,11 @@ import org.roaringbitmap.IntIterator;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.BitSet;
 import java.util.Random;
 
@@ -617,6 +623,37 @@ public class TestRange {
     bitmap.remove(1L, 2L);
     bitmap.remove(1L, 2L); // should clear [1,2)
     assertTrue(bitmap.isEmpty());
+  }
+
+  // Cardinality 4096 must become an array. A bitmap at that size is read back as raw words.
+  @Test
+  public void rangeRemovalAtArrayThresholdRoundTrips() throws IOException {
+    MutableRoaringBitmap bitmap = bitmapAboveArrayThreshold();
+    bitmap.remove(0L, 2L);
+    assertRoundTrip(bitmap);
+
+    MutableRoaringBitmap copied =
+        MutableRoaringBitmap.remove(bitmapAboveArrayThreshold(), 0L, 2L);
+    assertRoundTrip(copied);
+  }
+
+  private static MutableRoaringBitmap bitmapAboveArrayThreshold() {
+    MutableRoaringBitmap bitmap = new MutableRoaringBitmap();
+    for (int i = 0; i < 4097; i++) {
+      bitmap.add(i * 2);
+    }
+    return bitmap;
+  }
+
+  private static void assertRoundTrip(MutableRoaringBitmap bitmap) throws IOException {
+    assertEquals(4096, bitmap.getCardinality());
+    assertFalse(bitmap.contains(0));
+    assertTrue(bitmap.contains(2));
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    bitmap.serialize(new DataOutputStream(output));
+    MutableRoaringBitmap deserialized = new MutableRoaringBitmap();
+    deserialized.deserialize(new DataInputStream(new ByteArrayInputStream(output.toByteArray())));
+    assertArrayEquals(bitmap.toArray(), deserialized.toArray());
   }
 
   @Test

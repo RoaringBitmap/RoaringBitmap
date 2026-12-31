@@ -12,6 +12,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +119,88 @@ public class R64NavigableBSITest {
               Assertions.assertTrue(bsiValue.getRight());
               Assertions.assertEquals((long) bsiValue.getKey(), x);
             });
+  }
+
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    Roaring64NavigableMapSliceIndex index = new Roaring64NavigableMapSliceIndex();
+    List<Pair<Long, Long>> values = new ArrayList<>();
+    values.add(Pair.newPair(0L, 1L << 40));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair((long) column, 1L));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1L << 40, index.getValue(0L).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1L, index.getValue((long) column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 0L), Pair.newPair(0L, 1L)));
+    Assertions.assertEquals(0L, index.getValue(1L).getKey());
+    Assertions.assertEquals(1L, index.getValue(0L).getKey());
+    Assertions.assertEquals(1L, index.getValue(2L).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+
+    index.setValue(3L, 1L << 40);
+    index.setValue(3L, 2L);
+    Assertions.assertEquals(2L, index.getValue(3L).getKey());
+  }
+
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    Roaring64NavigableMapSliceIndex index = new Roaring64NavigableMapSliceIndex();
+    index.setValue(0L, 4L);
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 1L), Pair.newPair(2L, 8L)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(8L, index.getValue(2L).getKey());
+    Assertions.assertEquals(4L, index.getValue(0L).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertEquals(8L, index.maxValue());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(2L));
+  }
+
+  @Test
+  public void removedExistenceClearsStaleSliceBits() {
+    Roaring64NavigableMapSliceIndex index = new Roaring64NavigableMapSliceIndex();
+    index.setValue(6L, 4L);
+    index.getExistenceBitmap().removeLong(6L);
+    Roaring64NavigableMapSliceIndex copy = index.clone();
+
+    index.setValue(6L, 1L);
+    copy.setValue(6L, 1L);
+
+    Assertions.assertEquals(1L, index.getValue(6L).getKey());
+    Assertions.assertTrue(index.getValue(6L).getRight());
+    Assertions.assertEquals(1L, copy.getValue(6L).getKey());
+
+    index.setValue(8L, 1L << 40);
+    index.setValue(9L, 1L);
+    Assertions.assertEquals(1L << 40, index.getValue(8L).getKey());
+    Assertions.assertEquals(1L, index.getValue(9L).getKey());
+  }
+
+  @Test
+  public void setValuesRepeatedColumnClearsThePreviousWideValue() {
+    Roaring64NavigableMapSliceIndex index = new Roaring64NavigableMapSliceIndex();
+    index.setValue(7L, 1L << 10);
+
+    index.setValues(
+        Arrays.asList(
+            Pair.newPair(1L, 1L),
+            Pair.newPair(7L, 1L << 40),
+            Pair.newPair(7L, 3L),
+            Pair.newPair(8L, 1L << 41)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(3L, index.getValue(7L).getKey());
+    Assertions.assertEquals(1L << 41, index.getValue(8L).getKey());
+    Assertions.assertFalse(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(7L));
   }
 
   @Test
@@ -244,6 +328,45 @@ public class R64NavigableBSITest {
 
     result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, null);
     Assertions.assertEquals(3, result.getLongCardinality());
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
+  @Test
+  public void testNotEQOutOfRangePredicate() {
+    bsi = new Roaring64NavigableMapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+
+    // maxValue is 99, so the slice array holds 7 bits. The predicate 129 (= 128 + 1)
+    // is greater than maxValue but shares its low 7 bits with the value 1 stored for
+    // column 2. No stored value equals 129, so NEQ must match every column.
+    Roaring64NavigableMap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, null);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
+  @Test
+  public void testNotEQWithFoundSet() {
+    bsi = new Roaring64NavigableMapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+    bsi.setValue(5, 1);
+
+    // Column 4 is in the found set but has no value; column 5 has a value but is
+    // outside the found set. Neither may appear in a NEQ result, whether or not the
+    // predicate lies within [minValue, maxValue].
+    Roaring64NavigableMap foundSet = Roaring64NavigableMap.bitmapOf(1, 2, 3, 4);
+    Roaring64NavigableMap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 50, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 51, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 3}, result.toArray());
+    // out of range predicates
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, -1, 0, foundSet);
     Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
   }
 

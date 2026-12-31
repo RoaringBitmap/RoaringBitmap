@@ -68,6 +68,22 @@ This library is used by
 *   [Apache Iceberg](https://iceberg.apache.org/)
 *   [Apache Pulsar](https://pulsar.apache.org/)
 *   [Apache Flink](https://flink.apache.org/)
+*   [Elasticsearch](https://github.com/elastic/elasticsearch)
+*   [OpenSearch](https://opensearch.org/)
+*   [Trino](https://trino.io/)
+*   [Presto](https://prestodb.io/)
+*   [Delta Lake](https://delta.io/)
+*   [StarRocks](https://www.starrocks.io/)
+*   [Apache Jena](https://jena.apache.org/)
+*   [Apache Fluss](https://fluss.apache.org/)
+*   [Apache Celeborn](https://celeborn.apache.org/)
+*   [Apache Uniffle](https://uniffle.apache.org/)
+*   [XTDB](https://xtdb.com/)
+*   [ClickHouse Java client](https://github.com/ClickHouse/clickhouse-java)
+*   [Neo4j APOC](https://github.com/neo4j/apoc)
+*   [YouTrackDB](https://github.com/JetBrains/youtrackdb)
+*   [PolarDB-X](https://github.com/polardb/polardbx-sql)
+*   [Planetiler](https://github.com/onthegomap/planetiler)
 
 
 The library is mature and has been used in production for many years.
@@ -77,7 +93,7 @@ Other platforms such as [Whoosh](https://pypi.python.org/pypi/Whoosh/), [Microso
 
 
 [There is a serialized format specification for interoperability between implementations](https://github.com/RoaringBitmap/RoaringFormatSpec/).
-We have interoperable [C/C++](https://github.com/RoaringBitmap/CRoaring), Java and [Go](https://github.com/RoaringBitmap/roaring) implementations.
+We have interoperable [C/C++](https://github.com/RoaringBitmap/CRoaring), Java, [Go](https://github.com/RoaringBitmap/roaring) and [JavaScript](https://github.com/RoaringBitmap/jsroaring) implementations.
 
 (c) 2013-... the RoaringBitmap authors
 
@@ -187,6 +203,8 @@ public class Basic {
         rr.rank(2); // would return the rank of 2, which is index 1
         rr.contains(1000); // will return true
         rr.contains(7); // will return false
+        rr.findIndex(1000); // returns the zero-based index, 3
+        rr.findIndex(7); // returns -1 for an absent value
 
         RoaringBitmap rror = RoaringBitmap.or(rr, rr2);// new bitmap
         rr.or(rr2); //in-place computation
@@ -234,6 +252,27 @@ the content has not been tempered with.
 
 This last examples also illustrates the use of `runOptimize()` which is sometimes
 helpful to reduce the size of the bitmaps.
+
+You can combine a bitmap with a serialized bitmap in place, without deserializing it first:
+
+```Java
+    ByteBuffer serialized = ...; // for example, a mapped file
+    rb.or(serialized); // union: throws an IOException if the input is not a valid bitmap
+    rb.and(serialized); // intersection
+    rb.andNot(serialized); // difference
+    rb.xor(serialized); // symmetric difference
+```
+
+The input is entirely checked before `rb` is modified, so you need not call `validate()`, even when
+the content comes from an untrusted source: if there is an exception, `rb` is unchanged.
+
+Operations that mutate a bitmap containing run containers (such as `add`, `remove`,
+`flip`, range additions or removals, or `limit`) do not always convert a run container
+back to an array or bitmap container when the runs stop being the most compact encoding.
+In the worst case, the runs of one 65536-value chunk can take about 128 KiB of memory
+where a bitmap container takes 8 KiB. Calling `runOptimize()` again after such mutations
+recovers that space, in memory and once serialized. This applies to `RoaringBitmap`,
+`MutableRoaringBitmap`, `Roaring64Bitmap` and `Roaring64NavigableMap`.
 
 Please see the examples folder for more examples, which you can run with `./gradlew :examples:runAll`, or run a specific one with `./gradlew :examples:runExampleBitmap64`, etc.
 
@@ -546,7 +585,30 @@ The newer `Roaring64Bitmap` approach relies on the ART data structure to hold th
     b1.and(bitmap2);
 ```
 
+`Roaring64Bitmap.addOffset(source, offset)` creates an independent bitmap with each
+unsigned 64-bit value increased by a signed `long` offset. Values that would fall
+below zero or above 2^64 - 1 are discarded, not wrapped. The operation works on
+compressed containers; offsets divisible by 65536 avoid splitting containers.
+For example, `Roaring64Bitmap.addOffset(Roaring64Bitmap.bitmapOf(0, 65535, -1), 1)`
+contains `1` and `65536`, while the unsigned maximum (`-1`) is discarded.
+
 Both 64-bit implementations support the [portable format](https://github.com/RoaringBitmap/RoaringFormatSpec#extension-for-64-bit-implementations): `Roaring64Bitmap` through `serializePortable` and `deserializePortable`, and `Roaring64NavigableMap` through `SERIALIZATION_MODE_PORTABLE`.
+
+You can combine a `Roaring64Bitmap` with a bitmap serialized in the portable format in place,
+without deserializing it first:
+
+```Java
+    ByteBuffer serialized = ...; // for example, a mapped file
+    bitmap.orPortable(serialized); // union: throws an IOException if the input is not valid
+```
+
+Similarly, `andPortable` computes the intersection, `andNotPortable` the difference and `xorPortable`
+the symmetric difference.
+
+As with `deserializePortable`, the position of the buffer is moved past the serialized bitmap: to
+use the same serialized bitmap again, pass `serialized.duplicate()`. The input is entirely checked
+before `bitmap` is modified, so you need not call `validate()`: if there is an exception, `bitmap`
+and the position are unchanged.
 
 Range Bitmaps
 -------------
@@ -603,6 +665,8 @@ CopyOnWriteRoaringBitmap cowBitmap = immutable.toMutableRoaringBitmapCopyOnWrite
 cowBitmap.add(newValue);    // Only copies affected containers
 cowBitmap.remove(oldValue); // Shares unchanged containers
 ```
+
+The source must not be a `MutableRoaringBitmap`: since containers are shared, calling `toMutableRoaringBitmapCopyOnWrite()` on a mutable bitmap throws an `UnsupportedOperationException`. Use `clone()` instead.
 
 ## Persistent bitmaps (structural sharing)
 
@@ -665,7 +729,7 @@ it up in your favorite IDE.
 Contributing
 ------------
 
-Contributions are invited. We use the Google Java style (see `roaring_google_checks.xml`). It can be applied
+Pull requests are limited to invited collaborators: see [CONTRIBUTING.md](CONTRIBUTING.md). We use the Google Java style (see `roaring_google_checks.xml`). It can be applied
 automatically to your code with `./gradlew spotlessApply`
 
 Please do not reformat the code needlessly (especially on comments/javadoc).

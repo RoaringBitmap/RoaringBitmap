@@ -1,8 +1,10 @@
 package org.roaringbitmap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.google.common.primitives.Chars;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -163,6 +165,32 @@ public class TestReverseIteratorsOfContainers {
     it.advanceIfNeeded((char) 0);
   }
 
+  // A seek inside the current word must not reload bits next() already cleared.
+  @Test
+  public void reverseBitmapSeekDoesNotRestoreConsumedBits() {
+    BitmapContainer container = new BitmapContainer();
+    container.add((char) 10);
+    container.add((char) 65);
+    container.add((char) 70);
+    container.add((char) 80);
+
+    PeekableCharIterator it = container.getReverseCharIterator();
+    assertEquals(80, it.next());
+    it.advanceIfNeeded((char) 90);
+    assertEquals(70, it.peekNext());
+    it.advanceIfNeeded((char) 70);
+    assertEquals(70, it.next());
+    it.advanceIfNeeded((char) 80);
+    assertEquals(65, it.peekNext());
+    it.advanceIfNeeded((char) 10);
+    assertEquals(10, it.next());
+    assertFalse(it.hasNext());
+
+    PeekableCharIterator fresh = container.getReverseCharIterator();
+    fresh.advanceIfNeeded((char) 70);
+    assertEquals(70, fresh.peekNext());
+  }
+
   private static char[] takeSortedAndDistinct(Random source, int count) {
     LinkedHashSet<Character> chars = new LinkedHashSet<>(count);
     for (int size = 0; size < count; size++) {
@@ -220,11 +248,10 @@ public class TestReverseIteratorsOfContainers {
 
     @Override
     public Container apply(Container container) {
-      PeekableCharIterator it = container.getCharIterator();
-      container = new RunContainer();
-      while (it.hasNext()) {
-        container = container.add(it.next());
-      }
+      // built directly from a bitmap: adding the values one by one would convert a container
+      // with more than RunContainer.MAX_RUNS runs to an array or a bitmap
+      BitmapContainer bc = container.toBitmapContainer();
+      container = new RunContainer(bc, bc.numberOfRuns());
       if (!(container instanceof RunContainer)) {
         throw new RuntimeException("Not a runContainer");
       }

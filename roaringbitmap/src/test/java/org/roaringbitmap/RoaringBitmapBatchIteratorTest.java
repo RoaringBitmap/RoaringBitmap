@@ -3,6 +3,7 @@ package org.roaringbitmap;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.RoaringBitmapWriter.writer;
 import static org.roaringbitmap.SeededTestData.TestDataSet.testCase;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
+import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -128,6 +130,18 @@ public class RoaringBitmapBatchIteratorTest {
   public static Stream<Arguments> params() {
     return Stream.of(BITMAPS)
         .flatMap(bitmap -> IntStream.of(SIZES).mapToObj(i -> Arguments.of(bitmap, i)));
+  }
+
+  @Test
+  public void testBatchIteratorNextWithoutHasNext() {
+    IntIterator iterator =
+        RoaringBitmap.bitmapOf(5, 7, 9).getBatchIterator().asIntIterator(new int[2]);
+
+    assertEquals(5, iterator.next());
+    assertEquals(7, iterator.next());
+    assertEquals(9, iterator.next());
+    assertFalse(iterator.hasNext());
+    assertThrows(NoSuchElementException.class, iterator::next);
   }
 
   @ParameterizedTest(name = "offset={1}")
@@ -298,5 +312,18 @@ public class RoaringBitmapBatchIteratorTest {
     assertArrayEquals(new int[] {3 << 28}, Arrays.copyOfRange(batch, 0, 1));
     n = it.nextBatch(batch);
     assertEquals(0, n);
+  }
+
+  @Test
+  public void batchWithAnEmptyBufferDoesNotAdvance() {
+    // from CRoaring (read_uint32_iterator_zero_count)
+    RoaringBitmap r = RoaringBitmap.bitmapOfRange(0, 10000);
+    BatchIterator it = r.getBatchIterator();
+    assertEquals(0, it.nextBatch(new int[0]));
+    assertTrue(it.hasNext());
+    int[] buffer = new int[10000];
+    assertEquals(10000, it.nextBatch(buffer));
+    assertArrayEquals(IntStream.range(0, 10000).toArray(), buffer);
+    assertFalse(it.hasNext());
   }
 }

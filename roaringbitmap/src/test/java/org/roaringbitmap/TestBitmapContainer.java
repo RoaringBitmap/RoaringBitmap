@@ -4,8 +4,10 @@
 
 package org.roaringbitmap;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.roaringbitmap.ValidationRangeConsumer.Value.ABSENT;
@@ -17,11 +19,17 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.roaringbitmap.buffer.MappeableBitmapContainer;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.NoSuchElementException;
@@ -129,6 +137,129 @@ public class TestBitmapContainer {
     RunContainer rc = new RunContainer();
     rc.iadd(0, 1 << 16);
     assertEquals(0, bc.iandNot(rc).getCardinality());
+  }
+
+  @Test
+  public void testBitmapBitmapORPreservesInputsAndUnequalLengths() {
+    long[] leftWords = {0x3L, 0x10L, 0x40L};
+    long[] rightWords = {0x4L};
+    long[] leftBefore = leftWords.clone();
+    long[] rightBefore = rightWords.clone();
+    BitmapContainer left = new BitmapContainer(leftWords, 3);
+    BitmapContainer right = new BitmapContainer(rightWords, 1);
+
+    Container result = left.orWithoutCopy(right);
+
+    assertTrue(result instanceof BitmapContainer);
+    BitmapContainer resultBitmap = (BitmapContainer) result;
+    assertArrayEquals(new long[] {0x7L, 0x10L, 0x40L}, resultBitmap.bitmap);
+    assertEquals(5, resultBitmap.getCardinality());
+    assertArrayEquals(leftBefore, left.bitmap);
+    assertArrayEquals(rightBefore, right.bitmap);
+    assertNotSame(left.bitmap, resultBitmap.bitmap);
+    assertNotSame(right.bitmap, resultBitmap.bitmap);
+
+    resultBitmap.bitmap[0] = 0;
+    assertArrayEquals(leftBefore, left.bitmap);
+    assertArrayEquals(rightBefore, right.bitmap);
+
+    long[] shortLeftWords = {0x1L};
+    long[] longRightWords = {0x2L, 0x4L};
+    BitmapContainer shortLeft = new BitmapContainer(shortLeftWords, 1);
+    BitmapContainer longRight = new BitmapContainer(longRightWords, 2);
+    BitmapContainer ignoredTailResult = (BitmapContainer) shortLeft.orWithoutCopy(longRight);
+
+    assertArrayEquals(new long[] {0x3L}, ignoredTailResult.bitmap);
+    assertEquals(2, ignoredTailResult.getCardinality());
+    assertArrayEquals(new long[] {0x1L}, shortLeft.bitmap);
+    assertArrayEquals(new long[] {0x2L, 0x4L}, longRight.bitmap);
+
+    RoaringBitmap publicUnequalResult =
+        RoaringBitmap.or(
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {shortLeft}, 1)),
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {longRight}, 1)));
+    BitmapContainer publicUnequalResultBitmap =
+        (BitmapContainer) publicUnequalResult.highLowContainer.getContainerAtIndex(0);
+    assertArrayEquals(new long[] {0x3L}, publicUnequalResultBitmap.bitmap);
+    assertEquals(2, publicUnequalResultBitmap.getCardinality());
+
+    BitmapContainer lazyLeft = new BitmapContainer(new long[] {0x1L}, -1);
+    BitmapContainer lazyRight = new BitmapContainer(new long[] {0x2L}, -1);
+    BitmapContainer lazyResult = (BitmapContainer) ((Container) lazyLeft).or(lazyRight);
+    assertArrayEquals(new long[] {0x3L}, lazyResult.bitmap);
+    assertEquals(2, lazyResult.getCardinality());
+
+    BitmapContainer equalLeft = new BitmapContainer(new long[] {0x1L, 0x10L}, 2);
+    BitmapContainer equalRight = new BitmapContainer(new long[] {0x2L, 0x20L}, 2);
+    BitmapContainer equalResult = (BitmapContainer) equalLeft.orWithoutCopy(equalRight);
+    assertArrayEquals(new long[] {0x3L, 0x30L}, equalResult.bitmap);
+    assertEquals(4, equalResult.getCardinality());
+
+    RoaringBitmap publicResult =
+        RoaringBitmap.or(
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {equalLeft}, 1)),
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {equalRight}, 1)));
+    BitmapContainer publicResultContainer =
+        (BitmapContainer) publicResult.highLowContainer.getContainerAtIndex(0);
+    assertArrayEquals(new long[] {0x3L, 0x30L}, publicResultContainer.bitmap);
+    assertEquals(4, publicResultContainer.getCardinality());
+    assertNotSame(equalLeft.bitmap, publicResultContainer.bitmap);
+    assertNotSame(equalRight.bitmap, publicResultContainer.bitmap);
+  }
+
+  @Test
+  public void testPublicBitmapORSpecializationForMultipleContainers() {
+    BitmapContainer left0 = new BitmapContainer(0, 5000);
+    BitmapContainer left1 = new BitmapContainer(0, 5000);
+    BitmapContainer right0 = new BitmapContainer(6000, 7000);
+    BitmapContainer right1 = new BitmapContainer(6000, 7000);
+    long[] left0Before = left0.bitmap.clone();
+    long[] right0Before = right0.bitmap.clone();
+
+    RoaringBitmap result =
+        RoaringBitmap.or(
+            new RoaringBitmap(
+                new RoaringArray(new char[] {0, 1}, new Container[] {left0, left1}, 2)),
+            new RoaringBitmap(
+                new RoaringArray(new char[] {0, 1}, new Container[] {right0, right1}, 2)));
+
+    assertEquals(12000, result.getCardinality());
+    for (int i = 0; i < 2; ++i) {
+      Container resultContainer = result.highLowContainer.getContainerAtIndex(i);
+      assertTrue(resultContainer instanceof BitmapContainer);
+      assertEquals(6000, resultContainer.getCardinality());
+    }
+    assertArrayEquals(left0Before, left0.bitmap);
+    assertArrayEquals(right0Before, right0.bitmap);
+    assertNotSame(
+        left0.bitmap, ((BitmapContainer) result.highLowContainer.getContainerAtIndex(0)).bitmap);
+    assertNotSame(
+        right0.bitmap, ((BitmapContainer) result.highLowContainer.getContainerAtIndex(0)).bitmap);
+  }
+
+  @Test
+  public void testBitmapBitmapORReturnsFullRunContainer() {
+    BitmapContainer left = new BitmapContainer(0, 1 << 15);
+    BitmapContainer right = new BitmapContainer(1 << 15, 1 << 16);
+
+    Container result = ((Container) left).or(right);
+
+    assertTrue(result instanceof RunContainer);
+    assertEquals(1 << 16, result.getCardinality());
+    assertEquals(1 << 15, left.getCardinality());
+    assertEquals(1 << 15, right.getCardinality());
+
+    RoaringBitmap publicResult =
+        RoaringBitmap.or(
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {left}, 1)),
+            new RoaringBitmap(new RoaringArray(new char[] {0}, new Container[] {right}, 1)));
+    assertTrue(publicResult.highLowContainer.getContainerAtIndex(0) instanceof RunContainer);
+
+    BitmapContainer overlapLeft = new BitmapContainer(0, 40000);
+    BitmapContainer overlapRight = new BitmapContainer(20000, 45536);
+    Container overlapResult = ((Container) overlapLeft).or(overlapRight);
+    assertTrue(overlapResult instanceof BitmapContainer);
+    assertEquals(45536, overlapResult.getCardinality());
   }
 
   @Test
@@ -1365,6 +1496,81 @@ public class TestBitmapContainer {
     consumer10.assertAllPresent();
   }
 
+  @Test
+  public void forAllUntilWithNegativeOffsetStopsAtEndValue() {
+    BitmapContainer fullWord = new BitmapContainer();
+    fullWord.iadd(0, 64);
+    int[] consumed = new int[1];
+    int[] from = new int[1];
+    int[] to = new int[1];
+    fullWord.forAllUntil(
+        -32,
+        (char) 16,
+        new RelativeRangeConsumer() {
+          @Override
+          public void acceptPresent(int relativePos) {
+            consumed[0]++;
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            consumed[0]++;
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            consumed[0] += relativeTo - relativeFrom;
+            from[0] = relativeFrom;
+            to[0] = relativeTo;
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            consumed[0] += relativeTo - relativeFrom;
+          }
+        });
+    assertEquals(16, consumed[0]);
+    assertEquals(-32, from[0]);
+    assertEquals(-16, to[0]);
+
+    BitmapContainer sparse = new BitmapContainer();
+    sparse.add((char) 0);
+    sparse.add((char) 10);
+    sparse.add((char) 20);
+    ArrayList<Integer> present = new ArrayList<>();
+    int[] total = new int[1];
+    sparse.forAllUntil(
+        -32,
+        (char) 16,
+        new RelativeRangeConsumer() {
+          @Override
+          public void acceptPresent(int relativePos) {
+            present.add(relativePos);
+            total[0]++;
+          }
+
+          @Override
+          public void acceptAbsent(int relativePos) {
+            total[0]++;
+          }
+
+          @Override
+          public void acceptAllPresent(int relativeFrom, int relativeTo) {
+            for (int i = relativeFrom; i < relativeTo; i++) {
+              present.add(i);
+            }
+            total[0] += relativeTo - relativeFrom;
+          }
+
+          @Override
+          public void acceptAllAbsent(int relativeFrom, int relativeTo) {
+            total[0] += relativeTo - relativeFrom;
+          }
+        });
+    assertEquals(Arrays.asList(-32, -22), present);
+    assertEquals(16, total[0]);
+  }
+
   private static long[] evenBits() {
     long[] bitmap = new long[1 << 10];
     Arrays.fill(bitmap, 0x5555555555555555L);
@@ -1387,5 +1593,269 @@ public class TestBitmapContainer {
     ArrayContainer result = bitmap.and(array);
     assertEquals(new ArrayContainer(new char[] {1, 1000}), result);
     assertEquals(array.getCardinality(), result.content.length);
+  }
+
+  @Test
+  public void testContainsRunContainer_Issue887() {
+    Container bc = new BitmapContainer().iadd(0, 10000).remove((char) 100);
+    assertTrue(bc instanceof BitmapContainer);
+    Container rc = new RunContainer().add(90, 101);
+    assertTrue(rc instanceof RunContainer);
+    assertFalse(bc.contains(rc));
+    assertTrue(bc.contains(new RunContainer().add(90, 100)));
+  }
+
+  @Test
+  public void testContainsRunContainerEndingAtMax_Issue887() {
+    Container bc = new BitmapContainer().iadd(0, 65535);
+    assertTrue(bc instanceof BitmapContainer);
+    assertFalse(bc.contains(new RunContainer().add(65530, 65536)));
+    assertTrue(bc.contains(new RunContainer().add(65530, 65535)));
+    bc = bc.add((char) 65535);
+    assertTrue(bc.contains(new RunContainer().add(65530, 65536)));
+  }
+
+  private static long[] randomRunsBitmap(Random r, int iter) {
+    long[] words = new long[1024];
+    int nranges = r.nextInt(200);
+    for (int k = 0; k < nranges; k++) {
+      int s = r.nextInt(65536);
+      int e = Math.min(s + 1 + r.nextInt(700), 65536);
+      Util.setBitmapRange(words, s, e);
+    }
+    if (iter % 3 == 0) {
+      for (int i = r.nextInt(1024); i < 1024; i += 1 + r.nextInt(40)) {
+        words[i] = r.nextLong();
+      }
+    }
+    if (iter % 7 == 0) {
+      words[1023] |= 1L << 63;
+    }
+    if (iter % 11 == 0) {
+      words[0] |= 1L;
+    }
+    return words;
+  }
+
+  private static int bruteForceNumberOfRuns(long[] words) {
+    int runs = 0;
+    boolean prev = false;
+    for (int i = 0; i < 65536; i++) {
+      boolean cur = (words[i >>> 6] & (1L << i)) != 0;
+      if (cur && !prev) {
+        runs++;
+      }
+      prev = cur;
+    }
+    return runs;
+  }
+
+  private static long[] spacedRunsBitmap(Random r) {
+    // runs spread evenly, around the ~2048 runs threshold
+    long[] words = new long[1024];
+    int nruns = 1 + r.nextInt(5000);
+    int step = 65536 / nruns;
+    int maxLen = 1 + r.nextInt(step);
+    for (int k = 0; k < nruns; k++) {
+      int l = Math.max(Math.min(1 + r.nextInt(maxLen), step - 1), 1);
+      int s = k * step + r.nextInt(step - l + 1);
+      Util.setBitmapRange(words, s, s + l);
+    }
+    return words;
+  }
+
+  @Test
+  public void numberOfRunsBruteForce() {
+    Random r = new Random(2);
+    for (int iter = 0; iter < 2000; iter++) {
+      long[] words = randomRunsBitmap(r, iter);
+      int expected = bruteForceNumberOfRuns(words);
+      BitmapContainer bc =
+          new BitmapContainer(words, Util.cardinalityInBitmapRange(words, 0, 65536));
+      assertEquals(expected, bc.numberOfRuns(), "iter " + iter);
+      for (int limit : new int[] {0, 1, 100, 2047, 40000}) {
+        int got = bc.numberOfRunsUpTo(limit);
+        if (expected <= limit) {
+          assertEquals(expected, got, "iter " + iter + " limit " + limit);
+        } else {
+          assertTrue(got > limit && got <= expected, "iter " + iter + " limit " + limit);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void runOptimizeChoiceAroundThreshold() {
+    Random r = new Random(3);
+    for (int iter = 0; iter < 3000; iter++) {
+      long[] words = spacedRunsBitmap(r);
+      int card = Util.cardinalityInBitmapRange(words, 0, 65536);
+      int runs = bruteForceNumberOfRuns(words);
+      BitmapContainer bc = new BitmapContainer(words.clone(), card);
+      Container c = bc.runOptimize();
+      boolean expectRun = RunContainer.serializedSizeInBytes(runs) < bc.getArraySizeInBytes();
+      assertEquals(expectRun, c instanceof RunContainer, "iter " + iter + " runs " + runs);
+      assertEquals(card, c.getCardinality(), "iter " + iter);
+      if (expectRun) {
+        assertEquals(runs, ((RunContainer) c).numberOfRuns(), "iter " + iter);
+      } else {
+        assertTrue(c == bc, "iter " + iter);
+      }
+    }
+  }
+
+  @Test
+  public void cloneOfAnOversizedBitmapKeepsItsLength() {
+    long[] bits = new long[1025];
+    Arrays.fill(bits, 0, 80, -1L);
+    BitmapContainer original = new BitmapContainer(bits, 80 * 64);
+    BitmapContainer cloned = original.clone();
+    assertEquals(original.bitmap.length, cloned.bitmap.length);
+    assertEquals(original, cloned);
+    assertEquals(0, original.andNot(original.clone()).getCardinality());
+    assertEquals(0, original.clone().iandNot(original).getCardinality());
+  }
+
+  @Test
+  public void iandDropsBitsPastAShorterBitmap() {
+    long[] leftBits = new long[1024];
+    Arrays.fill(leftBits, -1L);
+    long[] rightBits = new long[65];
+    Arrays.fill(rightBits, -1L);
+    BitmapContainer right = new BitmapContainer(rightBits, 65 * 64);
+    BitmapContainer left = new BitmapContainer(leftBits.clone(), 1024 * 64);
+    Container result = left.iand(right);
+    assertEquals(65 * 64, result.getCardinality());
+    assertEquals(Boolean.TRUE, result.validate());
+    assertTrue(result.contains((char) 0));
+    assertTrue(result.contains((char) (65 * 64 - 1)));
+    assertFalse(result.contains((char) (65 * 64)));
+
+    BitmapContainer lazy = new BitmapContainer(leftBits.clone(), -1);
+    Container repaired = lazy.iand(right).repairAfterLazy();
+    assertEquals(65 * 64, repaired.getCardinality());
+    assertEquals(Boolean.TRUE, repaired.validate());
+    assertFalse(repaired.contains((char) (65 * 64)));
+  }
+
+  @Test
+  public void selectIgnoresSpareWords() {
+    long[] bits = new long[1025];
+    bits[0] = 1L;
+    bits[1] = 1L;
+    bits[2] = 1L;
+    bits[1024] = 1L;
+    BitmapContainer container = new BitmapContainer(bits, 3);
+    assertEquals(128, container.select(2));
+
+    int[] seen = {0};
+    container.forEach((char) 0, value -> seen[0]++);
+    assertEquals(3, seen[0]);
+  }
+
+  @Test
+  public void limitedBufferSelectIgnoresSpareWords() {
+    long[] raw = new long[1025];
+    raw[0] = 1L;
+    raw[1] = 1L;
+    raw[2] = 1L;
+    raw[1024] = 1L;
+    LongBuffer buffer = LongBuffer.wrap(raw, 0, 1024);
+    MappeableBitmapContainer container = new MappeableBitmapContainer(buffer, 3);
+    assertEquals(128, container.select(2));
+
+    int[] seen = {0};
+    container.forEach((char) 0, value -> seen[0]++);
+    assertEquals(3, seen[0]);
+  }
+
+  @Test
+  public void fillArrayIgnoresWordsPastAContainer() {
+    long[] bits = new long[1025];
+    bits[0] = 1L;
+    bits[1024] = 2L;
+    char[] values = new char[4];
+    Util.fillArray(bits, values, bits.length);
+    assertEquals(0, values[0]);
+    assertEquals(0, values[1]);
+  }
+
+  @Test
+  public void sparseAndIgnoresASpareWord() {
+    long[] leftBits = new long[1025];
+    long[] rightBits = new long[1025];
+    leftBits[0] = 1L;
+    rightBits[0] = 1L;
+    leftBits[1024] = 1L;
+    rightBits[1024] = 1L;
+    Container and = new BitmapContainer(leftBits, 1).and(new BitmapContainer(rightBits, 1));
+    assertEquals(1, and.getCardinality());
+    assertTrue(and.contains((char) 0));
+
+    long[] shortBits = new long[1024];
+    shortBits[0] = 1L;
+    Container mixed = new BitmapContainer(leftBits, 1).and(new BitmapContainer(shortBits, 1));
+    assertEquals(1, mixed.getCardinality());
+    assertTrue(mixed.contains((char) 0));
+  }
+
+  @Test
+  public void denseIandForEachSkipsSpareWords() {
+    long[] wide = new long[1025];
+    Arrays.fill(wide, 0, 65, -1L);
+    wide[1024] = 1L;
+    BitmapContainer left = new BitmapContainer(wide, 65 * 64);
+    BitmapContainer right = new BitmapContainer(0, 65 * 64);
+    Container result = left.iand(right);
+    assertEquals(65 * 64, result.getCardinality());
+    int[] seen = {0};
+    result.forEach((char) 0, value -> seen[0]++);
+    assertEquals(result.getCardinality(), seen[0]);
+  }
+
+  @Test
+  public void serializeWritesExactly1024Words() throws IOException {
+    long[] exact = new long[1024];
+    Arrays.fill(exact, 0, 512, -1L);
+    long[] wide = Arrays.copyOf(exact, 1025);
+
+    RoaringBitmap expected = new RoaringBitmap();
+    expected.append((char) 0, new BitmapContainer(exact, 512 * 64));
+    expected.append((char) 1, new BitmapContainer(exact, 512 * 64));
+    RoaringBitmap actual = new RoaringBitmap();
+    actual.append((char) 0, new BitmapContainer(wide, 512 * 64));
+    actual.append((char) 1, new BitmapContainer(wide, 512 * 64));
+
+    ByteBuffer expectedBuffer = ByteBuffer.allocate(expected.serializedSizeInBytes());
+    expected.serialize(expectedBuffer);
+    ByteBuffer actualBuffer = ByteBuffer.allocate(actual.serializedSizeInBytes());
+    actual.serialize(actualBuffer);
+    assertEquals(0, actualBuffer.remaining());
+    assertArrayEquals(expectedBuffer.array(), actualBuffer.array());
+
+    ByteArrayOutputStream stream = new ByteArrayOutputStream();
+    actual.serialize(new DataOutputStream(stream));
+    assertArrayEquals(expectedBuffer.array(), stream.toByteArray());
+  }
+
+  @Test
+  public void serializeRejectsShortArray() {
+    long[] bits = new long[1023];
+    Arrays.fill(bits, -1L);
+    BitmapContainer bc = new BitmapContainer(bits, 1023 * 64);
+    ByteBuffer buffer = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+    assertThrows(IndexOutOfBoundsException.class, () -> bc.writeArray(buffer));
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> bc.writeArray(new DataOutputStream(new ByteArrayOutputStream())));
+  }
+
+  @Test
+  public void validateChecksArrayLength() {
+    for (int length : new int[] {1023, 1024, 1025}) {
+      long[] bits = new long[length];
+      Arrays.fill(bits, 0, 512, -1L);
+      assertEquals(length == 1024, new BitmapContainer(bits, 512 * 64).validate());
+    }
   }
 }

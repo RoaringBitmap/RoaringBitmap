@@ -1,6 +1,9 @@
 package org.roaringbitmap.bsi;
 
+import org.roaringbitmap.ArrayContainer;
 import org.roaringbitmap.bsi.longlong.Roaring64BitmapSliceIndex;
+import org.roaringbitmap.longlong.HighLowContainer;
+import org.roaringbitmap.longlong.LongUtils;
 import org.roaringbitmap.longlong.Roaring64Bitmap;
 
 import org.junit.jupiter.api.Assertions;
@@ -12,7 +15,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,6 +100,115 @@ public class R64BSITest {
             });
   }
 
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(0L, 4L);
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 1L), Pair.newPair(2L, 8L)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(8L, index.getValue(2L).getKey());
+    Assertions.assertEquals(4L, index.getValue(0L).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(2L));
+  }
+
+  @Test
+  public void setValuesWideTailKeepsEarlierRows() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(0L, 4L);
+
+    List<Pair<Long, Long>> values = new ArrayList<>();
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair((long) column, 1L));
+    }
+    values.add(Pair.newPair(33L, 1L << 40));
+    index.setValues(values);
+
+    Assertions.assertEquals(4L, index.getValue(0L).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1L, index.getValue((long) column).getKey());
+    }
+    Assertions.assertEquals(1L << 40, index.getValue(33L).getKey());
+    Assertions.assertEquals(41, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(33L));
+  }
+
+  @Test
+  public void setValuesRepeatedColumnClearsThePreviousWideValue() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(7L, 1L << 10);
+
+    index.setValues(
+        Arrays.asList(
+            Pair.newPair(1L, 1L),
+            Pair.newPair(7L, 1L << 40),
+            Pair.newPair(7L, 3L),
+            Pair.newPair(8L, 1L << 41)));
+
+    Assertions.assertEquals(1L, index.getValue(1L).getKey());
+    Assertions.assertEquals(3L, index.getValue(7L).getKey());
+    Assertions.assertEquals(1L << 41, index.getValue(8L).getKey());
+    Assertions.assertFalse(
+        index.compare(BitmapSliceIndex.Operation.GT, 4L, 0L, null).contains(7L));
+  }
+
+  @Test
+  public void removedExistenceClearsStaleSliceBits() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(6L, 4L);
+    index.getExistenceBitmap().removeLong(6L);
+    Roaring64BitmapSliceIndex copy = index.clone();
+
+    index.setValue(6L, 1L);
+    copy.setValue(6L, 1L);
+
+    Assertions.assertEquals(1L, index.getValue(6L).getKey());
+    Assertions.assertTrue(index.getValue(6L).getRight());
+    Assertions.assertEquals(1L, copy.getValue(6L).getKey());
+
+    index.setValue(8L, 1L << 40);
+    index.setValue(9L, 1L);
+    Assertions.assertEquals(1L << 40, index.getValue(8L).getKey());
+    Assertions.assertEquals(1L, index.getValue(9L).getKey());
+  }
+
+  @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    List<Pair<Long, Long>> values = new ArrayList<>();
+    values.add(Pair.newPair(0L, 1L << 40));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair((long) column, 1L));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1L << 40, index.getValue(0L).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1L, index.getValue((long) column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1L, 0L), Pair.newPair(0L, 1L)));
+    Assertions.assertEquals(0L, index.getValue(1L).getKey());
+    Assertions.assertEquals(1L, index.getValue(0L).getKey());
+    Assertions.assertEquals(1L, index.getValue(2L).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+  }
+
+  @Test
+  public void setValueClearsBitsAboveTheNewValue() {
+    Roaring64BitmapSliceIndex index = new Roaring64BitmapSliceIndex();
+    index.setValue(1L, 1L << 40);
+    index.setValue(1L, 2L);
+
+    Assertions.assertEquals(2L, index.getValue(1L).getKey());
+    Assertions.assertEquals(41, index.bitCount());
+  }
+
   @Test
   public void testAdd() {
     Roaring64BitmapSliceIndex bsiA = new Roaring64BitmapSliceIndex();
@@ -158,6 +273,70 @@ public class R64BSITest {
               Assertions.assertTrue(bsiValue.getRight());
               Assertions.assertEquals((long) bsiValue.getKey(), x);
             });
+  }
+
+  @Test
+  public void testBufferPositionAfterDeserialize() throws IOException {
+    Roaring64BitmapSliceIndex bsi = new Roaring64BitmapSliceIndex(1, 99);
+    LongStream.range(1, 100).forEach(x -> bsi.setValue(x, x));
+    java.nio.ByteOrder[] orders = {
+      java.nio.ByteOrder.BIG_ENDIAN, java.nio.ByteOrder.LITTLE_ENDIAN
+    };
+    for (java.nio.ByteOrder order : orders) {
+      ByteBuffer buffer = ByteBuffer.allocate(bsi.serializedSizeInBytes() + 1).order(order);
+      bsi.serialize(buffer);
+      buffer.put((byte) 42);
+      buffer.flip();
+
+      Roaring64BitmapSliceIndex newBsi = new Roaring64BitmapSliceIndex();
+      newBsi.deserialize(buffer);
+      LongStream.range(1, 100)
+          .forEach(x -> Assertions.assertEquals(x, (long) newBsi.getValue(x).getKey()));
+      Assertions.assertEquals(42, buffer.get());
+    }
+  }
+
+  @Test
+  public void testEmptyContainerDoesNotHideTheNextField() throws Exception {
+    Roaring64Bitmap existence = new Roaring64Bitmap();
+    existence.add(1L);
+    Field highLow = Roaring64Bitmap.class.getDeclaredField("highLowContainer");
+    highLow.setAccessible(true);
+    HighLowContainer containers = (HighLowContainer) highLow.get(existence);
+    containers.put(LongUtils.highPart(1L << 32), new ArrayContainer());
+
+    ByteBuffer bitmapBytes =
+        ByteBuffer.allocate((int) existence.serializedSizeInBytes())
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    existence.serialize(bitmapBytes);
+    bitmapBytes.flip();
+
+    Roaring64Bitmap shrunk = new Roaring64Bitmap();
+    shrunk.deserialize(bitmapBytes.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN));
+    Assertions.assertTrue(existence.serializedSizeInBytes() > shrunk.serializedSizeInBytes());
+    Assertions.assertEquals(1L, shrunk.getLongCardinality());
+
+    java.nio.ByteOrder[] orders = {
+      java.nio.ByteOrder.BIG_ENDIAN, java.nio.ByteOrder.LITTLE_ENDIAN
+    };
+    for (java.nio.ByteOrder order : orders) {
+      ByteBuffer buffer =
+          ByteBuffer.allocate(8 + 8 + 1 + bitmapBytes.remaining() + 4 + 1).order(order);
+      buffer.putLong(0L);
+      buffer.putLong(1L);
+      buffer.put((byte) 0);
+      buffer.put(bitmapBytes.duplicate());
+      buffer.putInt(0);
+      buffer.put((byte) 42);
+      buffer.flip();
+
+      Roaring64BitmapSliceIndex newBsi = new Roaring64BitmapSliceIndex();
+      newBsi.deserialize(buffer);
+      Assertions.assertEquals(42, buffer.get() & 0xff);
+      Assertions.assertFalse(buffer.hasRemaining());
+      Assertions.assertTrue(newBsi.valueExist(1L));
+      Assertions.assertEquals(1L, newBsi.getLongCardinality());
+    }
   }
 
   @Test
@@ -237,6 +416,45 @@ public class R64BSITest {
 
     result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, null);
     Assertions.assertEquals(3, result.getLongCardinality());
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
+  @Test
+  public void testNotEQOutOfRangePredicate() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+
+    // maxValue is 99, so the slice array holds 7 bits. The predicate 129 (= 128 + 1)
+    // is greater than maxValue but shares its low 7 bits with the value 1 stored for
+    // column 2. No stored value equals 129, so NEQ must match every column.
+    Roaring64Bitmap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, null);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+  }
+
+  @Test
+  public void testNotEQWithFoundSet() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+    bsi.setValue(5, 1);
+
+    // Column 4 is in the found set but has no value; column 5 has a value but is
+    // outside the found set. Neither may appear in a NEQ result, whether or not the
+    // predicate lies within [minValue, maxValue].
+    Roaring64Bitmap foundSet = Roaring64Bitmap.bitmapOf(1, 2, 3, 4);
+    Roaring64Bitmap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 50, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 51, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 3}, result.toArray());
+    // out of range predicates
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, foundSet);
+    Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, -1, 0, foundSet);
     Assertions.assertArrayEquals(new long[] {1, 2, 3}, result.toArray());
   }
 
@@ -355,6 +573,52 @@ public class R64BSITest {
     bsi.setValue(5, 7);
     Roaring64Bitmap re = bsi.topK(bsi.getExistenceBitmap(), 2);
     Assertions.assertEquals(re, Roaring64Bitmap.bitmapOf(4, 5));
+  }
+
+  @Test
+  public void testTopKBreaksTiesAndKeepsZeros() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(0, 7);
+    bsi.setValue(1, 6);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 7);
+    bsi.setValue(4, 0);
+    bsi.setValue(5, 9);
+    bsi.setValue(6, 9);
+    bsi.setValue(7, 8);
+    bsi.setValue(8, 9);
+    bsi.setValue(9, 8);
+
+    Assertions.assertEquals(
+        Roaring64Bitmap.bitmapOf(5, 6, 8, 9), bsi.topK(bsi.getExistenceBitmap(), 4));
+    Assertions.assertEquals(
+        Roaring64Bitmap.bitmapOf(5, 6, 7, 8, 9), bsi.topK(bsi.getExistenceBitmap(), 5));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(6, 8), bsi.topK(bsi.getExistenceBitmap(), 2));
+
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(0, 0);
+    bsi.setValue(1, 0);
+    bsi.setValue(2, 1);
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2), bsi.topK(bsi.getExistenceBitmap(), 2));
+  }
+
+  @Test
+  public void testTopKIgnoresColumnsMissingFromTheIndex() {
+    bsi = new Roaring64BitmapSliceIndex();
+    bsi.setValue(1, 0);
+    bsi.setValue(2, 0);
+    bsi.setValue(3, 5);
+    Roaring64Bitmap filter = Roaring64Bitmap.bitmapOf(1, 2, 3, 100);
+
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(3), bsi.topK(filter, 1));
+    // The higher stored zero wins. Column 100 was never stored.
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(2, 3), bsi.topK(filter, 2));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2, 3), bsi.topK(filter, 4));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(1, 2, 3, 100), filter);
+
+    Roaring64Bitmap outside = Roaring64Bitmap.bitmapOf(100, 101);
+    Assertions.assertEquals(new Roaring64Bitmap(), bsi.topK(outside, 2));
+    Assertions.assertEquals(Roaring64Bitmap.bitmapOf(100, 101), outside);
   }
 
   @Test

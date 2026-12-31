@@ -107,6 +107,10 @@ public class ConstantMemoryContainerAppender<
 
   @Override
   public void add(long min, long max) {
+    if (min >= max) {
+      underlying.add(min, max); // ignore an empty range; throw if out of range
+      return;
+    }
     appendToUnderlying();
     underlying.add(min, max);
     int mark = (int) ((max >>> 16) + 1);

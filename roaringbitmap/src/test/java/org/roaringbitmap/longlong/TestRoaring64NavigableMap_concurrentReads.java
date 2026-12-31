@@ -97,4 +97,39 @@ public class TestRoaring64NavigableMap_concurrentReads {
     bitmap.getLongCardinality();
     bitmap.rankLong(2L * (long) Integer.MAX_VALUE);
   }
+
+  @Test
+  public void concurrentRanksAreExact() throws Exception {
+    int highs = 300;
+    int threads = 8;
+    ExecutorService executor = Executors.newFixedThreadPool(threads);
+    try {
+      for (int run = 0; run < 200; run++) {
+        // A new map starts with an empty cache, which the readers fill together.
+        Roaring64NavigableMap bitmap = new Roaring64NavigableMap();
+        for (int i = 0; i < highs; i++) {
+          bitmap.addLong(((long) i) << 32);
+        }
+        List<Callable<Object>> tasks = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+          int step = 1 + t;
+          tasks.add(
+              () -> {
+                for (int i = 0; i < highs; i += step) {
+                  assertEquals(i + 1, bitmap.rankLong(((long) i) << 32));
+                }
+                return null;
+              });
+        }
+        for (Future<?> future : executor.invokeAll(tasks)) {
+          future.get();
+        }
+        for (int i = 0; i < highs; i++) {
+          assertEquals(i + 1, bitmap.rankLong(((long) i) << 32));
+        }
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 }

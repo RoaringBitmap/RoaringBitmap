@@ -8,11 +8,13 @@ import static java.lang.Long.numberOfLeadingZeros;
 import static java.lang.Long.numberOfTrailingZeros;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
+import org.roaringbitmap.ArraysShim;
 import org.roaringbitmap.BitSetUtil;
 import org.roaringbitmap.BitmapContainer;
 import org.roaringbitmap.CharIterator;
 import org.roaringbitmap.Container;
 import org.roaringbitmap.ContainerBatchIterator;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.IntConsumer;
 import org.roaringbitmap.PeekableCharIterator;
 import org.roaringbitmap.Util;
@@ -37,12 +39,6 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
   private static final int MAX_CAPACITY_LONG = MAX_CAPACITY / Long.SIZE;
 
   private static final long serialVersionUID = 3L;
-
-  // bail out early when the number of runs is excessive, without
-  // an exact count (just a decent lower bound)
-  private static final int BLOCKSIZE = 128;
-
-  // 64 words can have max 32 runs per word, max 2k runs
 
   /**
    * optimization flag: whether the cardinality of the bitmaps is maintained through branchless
@@ -387,8 +383,10 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     this.cardinality = 0;
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
       long[] b = this.bitmap.array();
-      for (int k = 0; k < b.length; k++) {
-        this.cardinality += Long.bitCount(b[k]);
+      int offset = this.bitmap.arrayOffset();
+      int n = this.bitmap.limit();
+      for (int k = 0; k < n; k++) {
+        this.cardinality += Long.bitCount(b[offset + k]);
       }
     } else {
       int m = this.bitmap.limit();
@@ -446,10 +444,8 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
         long[] b = this.bitmap.array();
         long[] s = srb.bitmap.array();
         int len = this.bitmap.limit();
-        for (int k = 0; k < len; ++k) {
-          if (b[k] != s[k]) {
-            return false;
-          }
+        if (!ArraysShim.equals(b, 0, len, s, 0, len)) {
+          return false;
         }
       } else {
         int len = this.bitmap.limit();
@@ -476,7 +472,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int pos = 0;
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
       long[] b = bitmap.array();
-      BitSetUtil.arrayContainerBufferOf(0, b.length, array, b);
+      BitSetUtil.arrayContainerBufferOf(bitmap.arrayOffset(), bitmap.limit(), array, b);
     } else {
       int len = this.bitmap.limit();
       int base = 0;
@@ -580,12 +576,10 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   public int hashCode() {
-    long hash = 0;
-    int len = this.bitmap.limit();
-    for (int k = 0; k < len; ++k) {
-      hash += 31 * hash + this.bitmap.get(k);
+    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
+      return ContainerHash.hashBitmap(bitmap.array());
     }
-    return (int) hash;
+    return ContainerHash.hashBitmap(bitmap);
   }
 
   @Override
@@ -1036,7 +1030,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int prevOnesInRange = cardinalityInRange(begin, end);
     BufferUtil.resetBitmapRange(bitmap, begin, end);
     updateCardinality(prevOnesInRange, 0);
-    if (getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+    if (getCardinality() <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
       return toArrayContainer();
     }
     return this;
@@ -1341,119 +1335,60 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   int numberOfRuns() {
-    if (BufferUtil.isBackedBySimpleArray(this.bitmap)) {
-      long[] src = this.bitmap.array();
-      int numRuns = 0;
-      long nextWord = src[0];
-
-      for (int i = 0; i < src.length - 1; i++) {
-        long word = nextWord;
-        nextWord = src[i + 1];
-        numRuns += Long.bitCount((~word) & (word << 1)) + (int) ((word >>> 63) & ~nextWord);
-      }
-
-      long word = nextWord;
-      numRuns += Long.bitCount((~word) & (word << 1));
-      if ((word & 0x8000000000000000L) != 0) {
-        numRuns++;
-      }
-
-      return numRuns;
-    } else {
-      int numRuns = 0;
-      long nextWord = bitmap.get(0);
-      int len = bitmap.limit();
-
-      for (int i = 0; i < len - 1; i++) {
-        long word = nextWord;
-        nextWord = bitmap.get(i + 1);
-        numRuns += Long.bitCount((~word) & (word << 1)) + (int) ((word >>> 63) & ~nextWord);
-      }
-
-      long word = nextWord;
-      numRuns += Long.bitCount((~word) & (word << 1));
-      if ((word & 0x8000000000000000L) != 0) {
-        numRuns++;
-      }
-
-      return numRuns;
-    }
+    return numberOfRunsUpTo(Integer.MAX_VALUE);
   }
 
   /**
-   * Computes the number of runs
+   * Counts the runs, but may stop counting and return a partial count once it exceeds limit.
+   * Any returned value greater than limit is a lower bound on the number of runs; otherwise it
+   * is exact. Blocks of 8 empty words are skipped.
    *
-   * @return the number of runs
+   * @param limit number of runs beyond which counting is pointless
+   * @return the number of runs, or a lower bound greater than limit
    */
-  private int numberOfRunsAdjustment() {
-    int ans = 0;
+  int numberOfRunsUpTo(int limit) {
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
-      long[] b = bitmap.array();
-      long nextWord = b[0];
-      for (int i = 0; i < b.length - 1; i++) {
-        final long word = nextWord;
-
-        nextWord = b[i + 1];
-        ans += (int) ((word >>> 63) & ~nextWord);
+      final long[] b = bitmap.array();
+      int numRuns = 0;
+      long carry = 0; // top bit of the previous word
+      for (int i = 0; i + 8 <= b.length; i += 8) {
+        long w0 = b[i];
+        long w1 = b[i + 1];
+        long w2 = b[i + 2];
+        long w3 = b[i + 3];
+        long w4 = b[i + 4];
+        long w5 = b[i + 5];
+        long w6 = b[i + 6];
+        long w7 = b[i + 7];
+        if ((w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7) == 0) {
+          carry = 0;
+          continue;
+        }
+        numRuns +=
+            Long.bitCount(w0 & ~((w0 << 1) | carry))
+                + Long.bitCount(w1 & ~((w1 << 1) | (w0 >>> 63)))
+                + Long.bitCount(w2 & ~((w2 << 1) | (w1 >>> 63)))
+                + Long.bitCount(w3 & ~((w3 << 1) | (w2 >>> 63)))
+                + Long.bitCount(w4 & ~((w4 << 1) | (w3 >>> 63)))
+                + Long.bitCount(w5 & ~((w5 << 1) | (w4 >>> 63)))
+                + Long.bitCount(w6 & ~((w6 << 1) | (w5 >>> 63)))
+                + Long.bitCount(w7 & ~((w7 << 1) | (w6 >>> 63)));
+        carry = w7 >>> 63;
+        if (numRuns > limit) {
+          return numRuns;
+        }
       }
-
-      final long word = nextWord;
-
-      if ((word & 0x8000000000000000L) != 0) {
-        ans++;
-      }
-
-    } else {
-      long nextWord = bitmap.get(0);
-      int len = bitmap.limit();
-      for (int i = 0; i < len - 1; i++) {
-        final long word = nextWord;
-
-        nextWord = bitmap.get(i + 1);
-        ans += (int) ((word >>> 63) & ~nextWord);
-      }
-
-      final long word = nextWord;
-
-      if ((word & 0x8000000000000000L) != 0) {
-        ans++;
-      }
+      return numRuns;
     }
-    return ans;
-  }
-
-  /**
-   * Counts how many runs there is in the bitmap, up to a maximum
-   *
-   * @param mustNotExceed maximum of runs beyond which counting is pointless
-   * @return estimated number of courses
-   */
-  private int numberOfRunsLowerBound(int mustNotExceed) {
     int numRuns = 0;
-    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
-      long[] b = bitmap.array();
-
-      for (int blockOffset = 0; blockOffset + BLOCKSIZE <= b.length; blockOffset += BLOCKSIZE) {
-
-        for (int i = blockOffset; i < blockOffset + BLOCKSIZE; i++) {
-          long word = b[i];
-          numRuns += Long.bitCount((~word) & (word << 1));
-        }
-        if (numRuns > mustNotExceed) {
-          return numRuns;
-        }
-      }
-    } else {
-      int len = bitmap.limit();
-      for (int blockOffset = 0; blockOffset < len; blockOffset += BLOCKSIZE) {
-
-        for (int i = blockOffset; i < blockOffset + BLOCKSIZE; i++) {
-          long word = bitmap.get(i);
-          numRuns += Long.bitCount((~word) & (word << 1));
-        }
-        if (numRuns > mustNotExceed) {
-          return numRuns;
-        }
+    long carry = 0;
+    final int len = bitmap.limit();
+    for (int i = 0; i < len; i++) {
+      long word = bitmap.get(i);
+      numRuns += Long.bitCount(word & ~((word << 1) | carry));
+      carry = word >>> 63;
+      if ((i & 7) == 7 && numRuns > limit) {
+        return numRuns;
       }
     }
     return numRuns;
@@ -1623,13 +1558,14 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     if ((begin > end) || (end > (1 << 16))) {
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
-    MappeableBitmapContainer answer = clone();
-    int prevOnesInRange = answer.cardinalityInRange(begin, end);
-    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
-    answer.updateCardinality(prevOnesInRange, 0);
-    if (answer.getCardinality() < MappeableArrayContainer.DEFAULT_MAX_SIZE) {
-      return answer.toArrayContainer();
+    int removed = cardinalityInRange(begin, end);
+    int newCard = cardinality - removed;
+    if (newCard <= MappeableArrayContainer.DEFAULT_MAX_SIZE) {
+      return copyAsArrayExcept(begin, end, newCard);
     }
+    MappeableBitmapContainer answer = clone();
+    BufferUtil.resetBitmapRange(answer.bitmap, begin, end);
+    answer.updateCardinality(removed, 0);
     return answer;
   }
 
@@ -1669,17 +1605,8 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
 
   @Override
   public MappeableContainer runOptimize() {
-    int numRuns = numberOfRunsLowerBound(MAXRUNS); // decent choice
-
-    int sizeAsRunContainerLowerBound = MappeableRunContainer.serializedSizeInBytes(numRuns);
-
-    if (sizeAsRunContainerLowerBound >= getArraySizeInBytes()) {
-      return this;
-    }
-    // else numRuns is a relatively tight bound that needs to be exact
-    // in some cases (or if we need to make the runContainer the right
-    // size)
-    numRuns += numberOfRunsAdjustment();
+    // exact if at most MAXRUNS; otherwise a run container cannot be smaller
+    int numRuns = numberOfRunsUpTo(MAXRUNS);
     int sizeAsRunContainer = MappeableRunContainer.serializedSizeInBytes(numRuns);
 
     if (getArraySizeInBytes() > sizeAsRunContainer) {
@@ -1693,10 +1620,14 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
   public char select(int j) {
     if (BufferUtil.isBackedBySimpleArray(this.bitmap)) {
       long[] b = this.bitmap.array();
+      int wordCount = this.bitmap.limit();
+      if (wordCount > b.length) {
+        wordCount = b.length;
+      }
       if ( // cardinality != -1 && // omitted as (-1>>>1) > j as j < (1<<16)
       cardinality >>> 1 < j && j < cardinality) {
         int leftover = cardinality - j;
-        for (int k = b.length - 1; k >= 0; --k) {
+        for (int k = wordCount - 1; k >= 0; --k) {
           long w = b[k];
           if (w != 0) {
             int bits = Long.bitCount(w);
@@ -1708,7 +1639,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
         }
       } else {
         int leftover = j;
-        for (int k = 0; k < b.length; ++k) {
+        for (int k = 0; k < wordCount; ++k) {
           long w = b[k];
           if (w != 0) {
             int bits = Long.bitCount(w);
@@ -1794,6 +1725,136 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
       throw new RuntimeException("Internal error.");
     }
     return ac;
+  }
+
+  // The result is an array, so write the surviving bits straight into it.
+  // Words fully outside [begin, end) are emitted as a span. Only the two
+  // boundary words are masked, and words the range covers are skipped.
+  // begin < end. A heap array is read directly; other views use absolute gets.
+  private MappeableArrayContainer copyAsArrayExcept(int begin, int end, int newCard) {
+    if (newCard == 0) {
+      return new MappeableArrayContainer();
+    }
+    MappeableArrayContainer ac = new MappeableArrayContainer(newCard);
+    char[] array = ac.content.array();
+    int len = bitmap.limit();
+    int pos;
+    if (BufferUtil.isBackedBySimpleArray(bitmap)) {
+      pos = fillExcept(array, bitmap.array(), len, begin, end);
+    } else {
+      pos = fillExcept(array, bitmap, len, begin, end);
+    }
+    if (pos != newCard) {
+      throw new RuntimeException("Internal error.");
+    }
+    ac.cardinality = newCard;
+    return ac;
+  }
+
+  private static int fillExcept(char[] array, long[] words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words[first] & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words[first] & maskBelow(begin, first << 6);
+      long high = words[last] & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
+    }
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  private static int fillExcept(char[] array, LongBuffer words, int len, int begin, int end) {
+    int first = begin >>> 6;
+    int last = (end - 1) >>> 6;
+    int pos = appendWords(array, words, 0, first, 0);
+    if (first == last) {
+      long word = words.get(first) & maskOutside(begin, end, first << 6);
+      pos = appendWord(array, word, first << 6, pos);
+    } else {
+      long low = words.get(first) & maskBelow(begin, first << 6);
+      long high = words.get(last) & maskAbove(end, last << 6);
+      pos = appendWord(array, low, first << 6, pos);
+      pos = appendWord(array, high, last << 6, pos);
+    }
+    return appendWords(array, words, last + 1, len, pos);
+  }
+
+  // Lowest bits of the word, strictly below begin. Zero when begin starts the word.
+  private static long maskBelow(int begin, int wordBase) {
+    int from = begin - wordBase;
+    return from <= 0 ? 0L : -1L >>> (64 - from);
+  }
+
+  // Highest bits of the word, at and after end. Zero when end ends the word.
+  private static long maskAbove(int end, int wordBase) {
+    int to = end - wordBase;
+    return to >= 64 ? 0L : -1L << to;
+  }
+
+  // Bits of one word that sit outside [begin, end).
+  private static long maskOutside(int begin, int end, int wordBase) {
+    return maskBelow(begin, wordBase) | maskAbove(end, wordBase);
+  }
+
+  private static int appendWords(char[] array, long[] words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words[k], base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  private static int appendWords(char[] array, LongBuffer words, int from, int to, int pos) {
+    int base = from << 6;
+    for (int k = from; k < to; ++k) {
+      pos = appendWord(array, words.get(k), base, pos);
+      base += 64;
+    }
+    return pos;
+  }
+
+  // Bit positions within one byte. A dense word expands eight of these instead of
+  // walking each set bit.
+  private static final byte[][] BYTE_BITS = new byte[256][];
+
+  static {
+    for (int value = 0; value < 256; value++) {
+      int count = Integer.bitCount(value);
+      byte[] bits = new byte[count];
+      int at = 0;
+      for (int bit = 0; bit < 8; bit++) {
+        if ((value & (1 << bit)) != 0) {
+          bits[at++] = (byte) bit;
+        }
+      }
+      BYTE_BITS[value] = bits;
+    }
+  }
+
+  private static int appendWord(char[] array, long bitset, int base, int pos) {
+    if (bitset == 0) {
+      return pos;
+    }
+    // A few bits stay on the trailing-zero loop. Denser words expand a byte at a time.
+    if (Long.bitCount(bitset) < 8) {
+      while (bitset != 0) {
+        array[pos++] = (char) (base + numberOfTrailingZeros(bitset));
+        bitset &= bitset - 1;
+      }
+      return pos;
+    }
+    for (int shift = 0; shift < 64; shift += 8) {
+      byte[] bits = BYTE_BITS[(int) ((bitset >>> shift) & 0xFF)];
+      for (int i = 0; i < bits.length; i++) {
+        array[pos++] = (char) (base + shift + (bits[i] & 0xFF));
+      }
+    }
+    return pos;
   }
 
   @Override
@@ -1952,7 +2013,11 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     int high = ((int) msb) << 16;
     if (BufferUtil.isBackedBySimpleArray(bitmap)) {
       long[] b = bitmap.array();
-      for (int x = 0; x < b.length; ++x) {
+      int n = bitmap.limit();
+      if (n > b.length) {
+        n = b.length;
+      }
+      for (int x = 0; x < n; ++x) {
         long w = b[x];
         while (w != 0) {
           ic.accept((x * 64 + numberOfTrailingZeros(w)) | high);
@@ -2150,7 +2215,7 @@ public final class MappeableBitmapContainer extends MappeableContainer implement
     for (int i = 0; i < runContainer.numberOfRuns(); ++i) {
       int start = (runContainer.getValue(i));
       int length = (runContainer.getLength(i));
-      if (!contains(start, start + length)) {
+      if (!contains(start, start + length + 1)) {
         return false;
       }
     }
@@ -2316,15 +2381,15 @@ final class ReverseMappeableBitmapContainerCharIterator implements PeekableCharI
     if (maxval < (x + 1) * 64) {
       if (maxval < x * 64) {
         x = maxval / 64;
+        w = parent.bitmap.get(x);
       }
-      long currentWord = parent.bitmap.get(x);
-      currentWord &= ~0L >>> (63 - (maxval & 63));
-      while (currentWord == 0 && x > 0) {
+      // Mask the current word. Reloading it would restore bits next() already cleared.
+      w &= ~0L >>> (63 - (maxval & 63));
+      while (w == 0 && x > 0) {
         x--;
-        currentWord = parent.bitmap.get(x);
+        w = parent.bitmap.get(x);
       }
-      w = currentWord;
-      if (currentWord == 0) {
+      if (w == 0) {
         // no value at or below maxval in this container
         x = -1;
       }

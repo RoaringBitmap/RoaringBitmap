@@ -7,6 +7,7 @@ package org.roaringbitmap.buffer;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import org.roaringbitmap.AppendableStorage;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.InvalidRoaringFormat;
 import org.roaringbitmap.Util;
 
@@ -129,8 +130,8 @@ public final class MutableRoaringArray
       System.arraycopy(appendage.values, 0, values, size, appendage.size);
       size += appendage.size;
     } else if (size == 0 && appendage.size != 0) {
-      keys = Arrays.copyOf(appendage.keys, appendage.keys.length);
-      values = Arrays.copyOf(appendage.values, appendage.values.length);
+      keys = appendage.keys.clone();
+      values = appendage.values.clone();
       size = appendage.size;
     }
   }
@@ -258,8 +259,9 @@ public final class MutableRoaringArray
   }
 
   protected void clear() {
-    this.keys = null;
-    this.values = null;
+    // empty arrays rather than null: the array stays usable if a deserialization fails
+    this.keys = new char[0];
+    this.values = new MappeableContainer[0];
     this.size = 0;
   }
 
@@ -315,17 +317,17 @@ public final class MutableRoaringArray
     if ((cookie & 0xFFFF) != SERIAL_COOKIE && cookie != SERIAL_COOKIE_NO_RUNCONTAINER) {
       throw new InvalidRoaringFormat("I failed to find a valid cookie.");
     }
-    this.size =
+    final int size =
         ((cookie & 0xFFFF) == SERIAL_COOKIE)
             ? (cookie >>> 16) + 1
             : Integer.reverseBytes(in.readInt());
     // logically we cannot have more than (1<<16) containers.
-    if (this.size > (1 << 16)) {
+    if (size < 0 || size > (1 << 16)) {
       throw new InvalidRoaringFormat("Size too large");
     }
-    if ((this.keys == null) || (this.keys.length < this.size)) {
-      this.keys = new char[this.size];
-      this.values = new MappeableContainer[this.size];
+    if ((this.keys == null) || (this.keys.length < size)) {
+      this.keys = new char[size];
+      this.values = new MappeableContainer[size];
     }
 
     byte[] bitmapOfRunContainers = null;
@@ -335,10 +337,10 @@ public final class MutableRoaringArray
       in.readFully(bitmapOfRunContainers);
     }
 
-    final char keys[] = new char[this.size];
-    final int cardinalities[] = new int[this.size];
-    final boolean isBitmap[] = new boolean[this.size];
-    for (int k = 0; k < this.size; ++k) {
+    final char keys[] = new char[size];
+    final int cardinalities[] = new int[size];
+    final boolean isBitmap[] = new boolean[size];
+    for (int k = 0; k < size; ++k) {
       keys[k] = Character.reverseBytes(in.readChar());
       cardinalities[k] = 1 + (0xFFFF & Character.reverseBytes(in.readChar()));
       isBitmap[k] = cardinalities[k] > MappeableArrayContainer.DEFAULT_MAX_SIZE;
@@ -346,12 +348,12 @@ public final class MutableRoaringArray
         isBitmap[k] = false;
       }
     }
-    if ((!hasrun) || (this.size >= NO_OFFSET_THRESHOLD)) {
+    if ((!hasrun) || (size >= NO_OFFSET_THRESHOLD)) {
       // skipping the offsets
-      in.skipBytes(this.size * 4);
+      Util.skipFully(in, size * 4);
     }
     // Reading the containers
-    for (int k = 0; k < this.size; ++k) {
+    for (int k = 0; k < size; ++k) {
       MappeableContainer val;
       if (isBitmap[k]) {
         final LongBuffer bitmapArray =
@@ -379,6 +381,9 @@ public final class MutableRoaringArray
       this.keys[k] = keys[k];
       this.values[k] = val;
     }
+    // the size is only set once all containers have been read: a failed
+    // deserialization leaves an empty bitmap
+    this.size = size;
   }
 
   /**
@@ -407,14 +412,14 @@ public final class MutableRoaringArray
       throw new InvalidRoaringFormat("I failed to find one of the right cookies. " + cookie);
     }
     boolean hasRunContainers = (cookie & 0xFFFF) == SERIAL_COOKIE;
-    this.size = hasRunContainers ? (cookie >>> 16) + 1 : buffer.getInt();
+    final int size = hasRunContainers ? (cookie >>> 16) + 1 : buffer.getInt();
 
-    if (this.size > (1 << 16)) {
+    if (size < 0 || size > (1 << 16)) {
       throw new InvalidRoaringFormat("Size too large");
     }
-    if ((this.keys == null) || (this.keys.length < this.size)) {
-      this.keys = new char[this.size];
-      this.values = new MappeableContainer[this.size];
+    if ((this.keys == null) || (this.keys.length < size)) {
+      this.keys = new char[size];
+      this.values = new MappeableContainer[size];
     }
 
     byte[] bitmapOfRunContainers = null;
@@ -424,10 +429,10 @@ public final class MutableRoaringArray
       buffer.get(bitmapOfRunContainers);
     }
 
-    final char[] keys = new char[this.size];
-    final int[] cardinalities = new int[this.size];
-    final boolean[] isBitmap = new boolean[this.size];
-    for (int k = 0; k < this.size; ++k) {
+    final char[] keys = new char[size];
+    final int[] cardinalities = new int[size];
+    final boolean[] isBitmap = new boolean[size];
+    for (int k = 0; k < size; ++k) {
       keys[k] = buffer.getChar();
       cardinalities[k] = 1 + buffer.getChar();
 
@@ -436,13 +441,13 @@ public final class MutableRoaringArray
         isBitmap[k] = false;
       }
     }
-    if ((!hasrun) || (this.size >= NO_OFFSET_THRESHOLD)) {
+    if ((!hasrun) || (size >= NO_OFFSET_THRESHOLD)) {
       // skipping the offsets
-      buffer.position(buffer.position() + this.size * 4);
+      buffer.position(buffer.position() + size * 4);
     }
 
     // Reading the containers
-    for (int k = 0; k < this.size; ++k) {
+    for (int k = 0; k < size; ++k) {
       MappeableContainer container;
       if (isBitmap[k]) {
         long[] array = new long[MappeableBitmapContainer.MAX_CAPACITY / 64];
@@ -468,6 +473,9 @@ public final class MutableRoaringArray
       this.keys[k] = keys[k];
       this.values[k] = container;
     }
+    // the size is only set once all containers have been read: a failed
+    // deserialization leaves an empty bitmap
+    this.size = size;
   }
 
   // make sure there is capacity for at least k more elements
@@ -492,7 +500,7 @@ public final class MutableRoaringArray
 
   @Override
   public int getContainerIndex(char x) {
-    return this.binarySearch(0, size, x);
+    return Util.searchForContains(keys, size, x);
   }
 
   @Override
@@ -595,8 +603,8 @@ public final class MutableRoaringArray
 
   @Override
   public boolean equals(Object o) {
-    if (o instanceof ImmutableRoaringArray) {
-      ImmutableRoaringArray srb = (ImmutableRoaringArray) o;
+    if (o instanceof PointableRoaringArray) {
+      PointableRoaringArray srb = (PointableRoaringArray) o;
       if (srb.size() != this.size()) {
         return false;
       }
@@ -609,7 +617,10 @@ public final class MutableRoaringArray
         if (!cp.getContainer().equals(cpo.getContainer())) {
           return false;
         }
+        cp.advance();
+        cpo.advance();
       }
+      return true;
     }
     return false;
   }
@@ -618,7 +629,7 @@ public final class MutableRoaringArray
   public int hashCode() {
     int hashvalue = 0;
     for (int k = 0; k < this.size; ++k) {
-      hashvalue = 31 * hashvalue + keys[k] * 0xF0F0F0 + values[k].hashCode();
+      hashvalue = 31 * hashvalue + ContainerHash.hashEntry(keys[k], values[k].hashCode());
     }
     return hashvalue;
   }
@@ -660,6 +671,17 @@ public final class MutableRoaringArray
     deserialize(in);
   }
 
+  /**
+   * Shifts the entries from index i onward by n positions. It leaves n stale entries at index i: the
+   * caller must overwrite them or remove them with removeIndexRange.
+   */
+  void openGap(int i, int n) {
+    extendArray(n);
+    System.arraycopy(keys, i, keys, i + n, size - i);
+    System.arraycopy(values, i, values, i + n, size - i);
+    size += n;
+  }
+
   protected void removeAtIndex(int i) {
     System.arraycopy(keys, i + 1, keys, i, size - i - 1);
     keys[size - 1] = 0;
@@ -670,7 +692,10 @@ public final class MutableRoaringArray
 
   static final int MERGE_OR = 0;
   static final int MERGE_XOR = 1;
+  /** Lazy union that first converts the receiver's container to a bitmap, as naivelazyor does. */
   static final int MERGE_LAZY_OR = 2;
+  /** Lazy union that keeps the receiver's container type, as lazyor does. */
+  static final int MERGE_LAZY_OR_KEEP_TYPE = 3;
 
   /**
    * Finishes an in-place union/xor/lazy-union ({@code op}) once the receiver's structure must
@@ -731,6 +756,8 @@ public final class MutableRoaringArray
           c = this.values[left].ixor(other.getContainerAtIndex(right));
         } else if (op == MERGE_LAZY_OR) {
           c = this.values[left].toBitmapContainer().lazyIOR(other.getContainerAtIndex(right));
+        } else if (op == MERGE_LAZY_OR_KEEP_TYPE) {
+          c = this.values[left].lazyIOR(other.getContainerAtIndex(right));
         } else {
           c = this.values[left].ior(other.getContainerAtIndex(right));
         }

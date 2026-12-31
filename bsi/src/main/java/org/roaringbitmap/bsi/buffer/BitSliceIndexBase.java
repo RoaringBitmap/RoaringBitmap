@@ -222,9 +222,9 @@ public class BitSliceIndexBase {
       case LT:
         return ImmutableRoaringBitmap.and(LT, fixedFoundSet);
       case LE:
-        return ImmutableRoaringBitmap.or(LT, EQ);
+        return ImmutableRoaringBitmap.or(ImmutableRoaringBitmap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return ImmutableRoaringBitmap.or(GT, EQ);
+        return ImmutableRoaringBitmap.or(ImmutableRoaringBitmap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }
@@ -238,6 +238,10 @@ public class BitSliceIndexBase {
    * see https://github.com/lemire/BitSliceIndex/blob/master/src/main/java/org/roaringbitmap/circuits/comparator/OwenComparator.java
    */
   private ImmutableRoaringBitmap owenGreatEqual(int predicate, ImmutableRoaringBitmap foundSet) {
+    if (predicate <= 0) {
+      // every stored value is non-negative, and predicate - 1 has no zero bit to start from
+      return foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    }
     ImmutableRoaringBitmap lastSpineGate = null;
     int beGtrThan = predicate - 1;
     List<ImmutableRoaringBitmap> orInputs = new ArrayList<>();
@@ -262,11 +266,10 @@ public class BitSliceIndexBase {
     // horizontal_or the performance is better
     // return BufferFastAggregation.or(orInputs.toArray(new ImmutableRoaringBitmap[0]))
 
-    if (null == foundSet) {
-      return result;
-    } else {
-      return ImmutableRoaringBitmap.and(result, foundSet);
-    }
+    // Slice bits can outlive a column removed from the existence bitmap.
+    ImmutableRoaringBitmap existing =
+        foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    return ImmutableRoaringBitmap.and(result, existing);
   }
 
   // ------------------------------------------------------------------------------------------------------------
@@ -384,7 +387,9 @@ public class BitSliceIndexBase {
    */
   public ImmutableRoaringBitmap rangeNEQ(ImmutableRoaringBitmap foundSet, int predicate) {
     ImmutableRoaringBitmap eqBitmap = rangeEQ(foundSet, predicate);
-    return ImmutableRoaringBitmap.andNot(this.ebM, eqBitmap);
+    ImmutableRoaringBitmap candidates =
+        foundSet == null ? this.ebM : ImmutableRoaringBitmap.and(this.ebM, foundSet);
+    return ImmutableRoaringBitmap.andNot(candidates, eqBitmap);
   }
 
   public ImmutableRoaringBitmap rangeLT(ImmutableRoaringBitmap foundSet, int predicate) {

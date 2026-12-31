@@ -5,6 +5,7 @@ package org.roaringbitmap.longlong;
 
 import org.roaringbitmap.BitmapDataProvider;
 import org.roaringbitmap.BitmapDataProviderSupplier;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.IntConsumer;
 import org.roaringbitmap.IntIterator;
 import org.roaringbitmap.RoaringBitmap;
@@ -25,6 +26,9 @@ import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
 import java.io.UnsupportedEncodingException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -33,9 +37,12 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 import java.util.SortedMap;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.TreeMap;
+import java.util.stream.LongStream;
+import java.util.stream.StreamSupport;
 
 /**
  * Roaring64NavigableMap extends RoaringBitmap to the whole range of longs (or unsigned longs). It
@@ -53,6 +60,11 @@ import java.util.TreeMap;
 // @Beta: this class is still in early stage. Its API may change and has not proofed itself as
 // bug-proof
 public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProvider {
+
+  // Default id of this class in RoaringBitmap 1.6.31. stream() and
+  // deserializePortable(ByteBuffer) must not change it.
+  private static final long serialVersionUID = 8468077649095883141L;
+
   // The initial format of Roaring64NavigableMap
   // 1: a boolean indicating if we process signed or unsigned longs
   // 2: an int indicating the umber of highToLow buckets
@@ -90,8 +102,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // By default, we cache cardinalities
   private transient boolean doCacheCardinalities = true;
 
+  // Nonempty endpoints from the last uncached cardinality pass. Unsigned stream() uses
+  // them so it does not walk the map again. Empty buckets are not endpoints.
+  private transient boolean unsignedEndpointsKnown = false;
+  private transient int firstNonEmptyHigh = 0;
+  private transient int lastNonEmptyHigh = 0;
+
   // Prevent recomputing all cardinalities when requesting consecutive ranks
   private transient int firstHighNotValid = highestHigh() + 1;
+
+  // Earliest high touched by naivelazyor since the last repairAfterLazy.
+  // A later union must not move this forward, and repair must drop a cache that
+  // was rebuilt from buckets whose cardinalities were still lazy.
+  private transient boolean pendingLazyOr = false;
+  private transient int pendingLazyOrHigh;
 
   // This boolean needs firstHighNotValid == Integer.MAX_VALUE to be allowed to be true
   // If false, it means nearly all cumulated cardinalities are valid, except high=Integer.MAX_VALUE
@@ -101,6 +125,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
   // TODO: I would prefer not managing arrays myself
   private transient long[] sortedCumulatedCardinality = new long[0];
   private transient int[] sortedHighs = new int[0];
+  // Leading entries of sortedHighs that are strictly below firstHighNotValid.
+  // The tail is unused. Searching or rewriting it makes each invalidation scan the whole cache.
+  private transient int sortedHighsValid = 0;
+
+  // Read ahead only while the requested high keeps moving forward. An update
+  // drops the prefix and this growth with it.
+  private transient int previousEnsuredHigh = 0;
+  private transient boolean hasPreviousEnsuredHigh = false;
+  private transient int cumulativeBatch = 0;
 
   // We guess consecutive .addLong will be on proximate longs: we remember the bitmap attached to
   // this bucket in order to skip the indirection
@@ -192,8 +225,13 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
     sortedCumulatedCardinality = new long[0];
     sortedHighs = new int[0];
+    sortedHighsValid = 0;
+    previousEnsuredHigh = 0;
+    hasPreviousEnsuredHigh = false;
+    cumulativeBatch = 0;
 
     latestAddedHigh = null;
+    pendingLazyOr = false;
   }
 
   // Package-friendly: for the sake of unit-testing
@@ -273,26 +311,33 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     return supplier.newEmpty();
   }
 
+  // An emptied bucket holds no value: remove it, as first(), last() and others expect none.
+  private void removeIfEmpty(Integer high, BitmapDataProvider lowBitmap) {
+    if (lowBitmap.isEmpty()) {
+      highToBitmap.remove(high);
+      // addLong must not write to the removed bucket
+      latestAddedHigh = null;
+    }
+  }
+
   private void invalidateAboveHigh(int high) {
-    // The cardinalities after this bucket may not be valid anymore
+    // Cardinalities at and after this bucket are no longer valid.
     if (compare(firstHighNotValid, high) > 0) {
-      // High was valid up to now
       firstHighNotValid = high;
 
-      int indexNotValid = binarySearch(sortedHighs, firstHighNotValid);
-
-      final int indexAfterWhichToReset;
+      // Drop the prefix at this high. Leave the allocated tail as it is: filling it
+      // back to the end on every update recopies keys that were already invalidated.
+      int indexNotValid = binarySearch(sortedHighs, 0, sortedHighsValid, high);
       if (indexNotValid >= 0) {
-        indexAfterWhichToReset = indexNotValid;
+        sortedHighsValid = indexNotValid;
       } else {
-        // We have invalidate a high not already present: added a value for a brand new high
-        indexAfterWhichToReset = -indexNotValid - 1;
+        sortedHighsValid = -indexNotValid - 1;
       }
-
-      // This way, sortedHighs remains sorted, without making a new/shorter array
-      Arrays.fill(sortedHighs, indexAfterWhichToReset, sortedHighs.length, highestHigh());
     }
     allValid = false;
+    // The next rank is not a continuation of the previous scan.
+    hasPreviousEnsuredHigh = false;
+    cumulativeBatch = 0;
   }
 
   private int compare(int x, int y) {
@@ -300,16 +345,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return Integer.compare(x, y);
     } else {
       return RoaringIntPacking.compareUnsigned(x, y);
-    }
-  }
-
-  private int minHigh(int x, int y) {
-    int compareResult = compare(x, y);
-    if (compareResult < 0) {
-      // x is smaller than y
-      return x;
-    } else {
-      return y;
     }
   }
 
@@ -349,6 +384,29 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       return sortedCumulatedCardinality[indexOk - 1];
+    } else if (!signedLongs) {
+      // One pass records the nonempty endpoints. stream() would otherwise walk a
+      // long empty tail a second time, and then walk it backwards.
+      long cardinality = 0L;
+      boolean seen = false;
+      int first = 0;
+      int last = 0;
+      for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+        long count = entry.getValue().getLongCardinality();
+        cardinality += count;
+        if (count > 0) {
+          int high = entry.getKey();
+          if (!seen) {
+            first = high;
+            seen = true;
+          }
+          last = high;
+        }
+      }
+      unsignedEndpointsKnown = seen;
+      firstNonEmptyHigh = first;
+      lastNonEmptyHigh = last;
+      return cardinality;
     } else {
       long cardinality = 0L;
       for (BitmapDataProvider bitmap : highToBitmap.values()) {
@@ -560,7 +618,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (lastBitmap == null) {
       // There is no value with same high: the rank is a sum of cardinalities
       for (Entry<Integer, BitmapDataProvider> bitmap : highToBitmap.entrySet()) {
-        if (bitmap.getKey().intValue() > high) {
+        // compare follows the map order, signed or unsigned
+        if (compare(bitmap.getKey(), high) > 0) {
           break;
         } else {
           result += bitmap.getValue().getLongCardinality();
@@ -589,13 +648,19 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (allValid) {
       // the whole array is valid (up-to its actual length, not its capacity)
       return highToBitmap.size();
-    } else if (compare(high, firstHighNotValid) < 0) {
-      // The high is strictly below the first not valid: it is valid
+    }
+    return extendCumulatives(high);
+  }
 
-      // sortedHighs may have only a subset of valid values on the right. However, these invalid
-      // values have been set to maxValue, and we are here as high < firstHighNotValid ==> high <
-      // maxHigh()
-      int position = binarySearch(sortedHighs, high);
+  // Concurrent readers share this cache. The boundary and the length of the valid prefix have to
+  // be read together, or a bucket could be cached at the wrong index.
+  private synchronized int extendCumulatives(int high) {
+    if (allValid) {
+      // another reader has completed the cache
+      return highToBitmap.size();
+    } else if (compare(high, firstHighNotValid) < 0) {
+      // This high is below the first invalid bucket, so it lies in the valid prefix.
+      int position = binarySearch(sortedHighs, 0, sortedHighsValid, high);
 
       if (position >= 0) {
         // This high has a bitmap: +1 as this index will be used as right (excluded) bound in a
@@ -612,19 +677,40 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       SortedMap<Integer, BitmapDataProvider> tailMap =
           highToBitmap.tailMap(firstHighNotValid, true);
 
-      // TODO .size on tailMap make an iterator: arg
-      int indexOk = highToBitmap.size() - tailMap.size();
-
-      // TODO: It should be possible to compute indexOk based on sortedHighs array
-      // assert indexOk == binarySearch(sortedHighs, firstHighNotValid);
+      // sortedHighsValid is the number of cached highs below this boundary.
+      // A repeated rank of the same early high must not walk buckets past it.
+      // Once ranks move forward, extend a small batch so the next one hits the
+      // prefix. Growth resets when that prefix is invalidated.
+      boolean forward = hasPreviousEnsuredHigh && compare(high, previousEnsuredHigh) > 0;
+      int batch = 0;
+      if (forward) {
+        if (cumulativeBatch < 32) {
+          cumulativeBatch = 32;
+        }
+        batch = cumulativeBatch;
+      }
+      int indexOk = sortedHighsValid;
+      int extra = 0;
+      boolean past = false;
+      boolean filledBatch = false;
 
       Iterator<Entry<Integer, BitmapDataProvider>> it = tailMap.entrySet().iterator();
       while (it.hasNext()) {
         Entry<Integer, BitmapDataProvider> e = it.next();
         int currentHigh = e.getKey();
 
-        if (compare(currentHigh, high) > 0) {
-          // No need to compute more than needed
+        if (!past && compare(currentHigh, high) > 0) {
+          past = true;
+        }
+        // An empty bucket past the requested high is left for a full traversal.
+        // Removing it here mutates the map under a caller's iterator.
+        if (past && e.getValue().isEmpty()) {
+          break;
+        }
+        if (past && extra >= batch) {
+          if (batch > 0) {
+            filledBatch = true;
+          }
           break;
         } else if (e.getValue().isEmpty()) {
           // highToBitmap cannot be modified as we iterate over it
@@ -638,8 +724,16 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
           // We have added one valid cardinality
           indexOk++;
+          if (past) {
+            extra++;
+          }
         }
       }
+      if (filledBatch && cumulativeBatch < 256) {
+        cumulativeBatch *= 2;
+      }
+      previousEnsuredHigh = high;
+      hasPreviousEnsuredHigh = true;
 
       if (highToBitmap.isEmpty() || indexOk == highToBitmap.size()) {
         // We have compute all cardinalities
@@ -647,15 +741,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
 
       return indexOk;
-    }
-  }
-
-  private int binarySearch(int[] array, int key) {
-    if (signedLongs) {
-      return Arrays.binarySearch(array, key);
-    } else {
-      return unsignedBinarySearch(
-          array, 0, array.length, key, RoaringIntPacking.unsignedComparator());
     }
   }
 
@@ -692,7 +777,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    * BEWARE This method is synchronized as it is a mutating operation called by read operations
    * (as it mutates some cached data-structure used to faster read operation).
    */
-  private synchronized void ensureOne(Map.Entry<Integer, BitmapDataProvider> e, int currentHigh, int indexOk) {
+  private synchronized void ensureOne(
+      Map.Entry<Integer, BitmapDataProvider> e, int currentHigh, int indexOk) {
     // sortedHighs are valid only up to some index
     assert indexOk <= sortedHighs.length : indexOk + " is bigger than " + sortedHighs.length;
 
@@ -756,13 +842,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           previousCardinality + e.getValue().getLongCardinality();
 
       if (currentHigh == highestHigh()) {
-        // We are already on the highest high. Do not set allValid as it is set anyway out of the
-        // loop
+        // This key compares equal to firstHighNotValid, so it stays outside the prefix.
+        // allValid is set by the caller once every bucket has been cached.
         firstHighNotValid = currentHigh;
+        sortedHighsValid = insertionPosition;
       } else {
         // The first not valid is the next high
         // TODO: The entry comes from a NavigableMap: it may be quite cheap to know the next high
         firstHighNotValid = currentHigh + 1;
+        sortedHighsValid = insertionPosition + 1;
       }
     }
   }
@@ -781,39 +869,62 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (this == x2) {
       return;
     }
-    for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
-      // Keep object to prevent auto-boxing
-      Integer high = e2.getKey();
+    boolean touched = false;
+    int earliestTouched = 0;
+    try {
+      for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
+        // Keep object to prevent auto-boxing
+        Integer high = e2.getKey();
 
-      BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
+        BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
-      BitmapDataProvider lowBitmap2 = e2.getValue();
-
-      if (lowBitmap1 == null) {
-        // Clone to prevent future modification of this modifying the input Bitmap
-        BitmapDataProvider lowBitmap2Clone;
-        if (lowBitmap2 instanceof RoaringBitmap) {
-          lowBitmap2Clone = ((RoaringBitmap) lowBitmap2).clone();
-        } else if (lowBitmap2 instanceof MutableRoaringBitmap) {
-          lowBitmap2Clone = ((MutableRoaringBitmap) lowBitmap2).clone();
-        } else {
-          throw new UnsupportedOperationException(
-              ".naivelazyor(...) over " + getClassName(lowBitmap2));
+        BitmapDataProvider lowBitmap2 = e2.getValue();
+        // An empty source bucket holds no value. Copying it would make a fresh map
+        // differ in its bucket tree from one built by adding the same values.
+        if (lowBitmap2.isEmpty()) {
+          continue;
         }
 
-        pushBitmapForHigh(high, lowBitmap2Clone);
-      } else if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
-        RoaringBitmapPrivate.naivelazyor((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-      } else if (lowBitmap1 instanceof MutableRoaringBitmap
-          && lowBitmap2 instanceof MutableRoaringBitmap) {
-        MutableRoaringBitmapPrivate.naivelazyor(
-            (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
-      } else {
-        throw new UnsupportedOperationException(
-            ".naivelazyor(...) over "
-                + getClassName(lowBitmap1)
-                + " and "
-                + getClassName(lowBitmap2));
+        // Record the high before the update. A later bucket can throw after this one changed.
+        if (!touched || compare(high, earliestTouched) < 0) {
+          earliestTouched = high;
+        }
+        touched = true;
+
+        if (lowBitmap1 == null) {
+          // Clone to prevent future modification of this modifying the input Bitmap
+          BitmapDataProvider lowBitmap2Clone;
+          if (lowBitmap2 instanceof RoaringBitmap) {
+            lowBitmap2Clone = ((RoaringBitmap) lowBitmap2).clone();
+          } else if (lowBitmap2 instanceof MutableRoaringBitmap) {
+            lowBitmap2Clone = ((MutableRoaringBitmap) lowBitmap2).clone();
+          } else {
+            throw new UnsupportedOperationException(
+                ".naivelazyor(...) over " + getClassName(lowBitmap2));
+          }
+
+          pushBitmapForHigh(high, lowBitmap2Clone);
+        } else if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
+          RoaringBitmapPrivate.naivelazyor((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
+        } else if (lowBitmap1 instanceof MutableRoaringBitmap
+            && lowBitmap2 instanceof MutableRoaringBitmap) {
+          MutableRoaringBitmapPrivate.naivelazyor(
+              (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
+        } else {
+          throw new UnsupportedOperationException(
+              ".naivelazyor(...) over "
+                  + getClassName(lowBitmap1)
+                  + " and "
+                  + getClassName(lowBitmap2));
+        }
+      }
+    } finally {
+      if (touched && doCacheCardinalities) {
+        if (!pendingLazyOr || compare(earliestTouched, pendingLazyOrHigh) < 0) {
+          pendingLazyOrHigh = earliestTouched;
+        }
+        pendingLazyOr = true;
+        invalidateAboveHigh(pendingLazyOrHigh);
       }
     }
   }
@@ -827,7 +938,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (this == x2) {
       return;
     }
-    boolean firstBucket = true;
 
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
@@ -836,6 +946,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
       BitmapDataProvider lowBitmap2 = e2.getValue();
+      if (lowBitmap2.isEmpty()) {
+        continue;
+      }
 
       // TODO Reviewers: is it a good idea to rely on BitmapDataProvider except in methods
       // expecting an actual MutableRoaringBitmap?
@@ -866,13 +979,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".or(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
       }
 
-      if (firstBucket) {
-        firstBucket = false;
-
-        // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
-      }
+      // x2 may order highs differently, so the first entry is not always the lowest.
+      invalidateAboveHigh(high);
     }
   }
 
@@ -886,64 +994,49 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap or(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2) {
-      return x1;
+      return copyOf(x1);
     }
     if (x1 == null) {
-      return x2;
+      return copyOf(x2);
     }
     if (x2 == null) {
-      return x1;
+      return copyOf(x1);
     }
 
-    Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
-        x1.getHighToBitmap().entrySet().iterator();
+    Roaring64NavigableMap result = newResultOf(x1, x2);
+    Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator = x1.highToBitmap.entrySet().iterator();
     Iterator<Entry<Integer, BitmapDataProvider>> x2Iterator =
-        x2.getHighToBitmap().entrySet().iterator();
-    Entry<Integer, BitmapDataProvider> x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
-    Entry<Integer, BitmapDataProvider> x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
-
-    while (x1Entry != null || x2Entry != null) {
-      if (x1Entry == null) {
-        pushClonedEntry(x2Entry, result);
-        x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
-      } else if (x2Entry == null) {
-        pushClonedEntry(x1Entry, result);
-        x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
+        bucketsInOrderOf(x1, x2).entrySet().iterator();
+    Entry<Integer, BitmapDataProvider> e1 = nextNonEmpty(x1Iterator);
+    Entry<Integer, BitmapDataProvider> e2 = nextNonEmpty(x2Iterator);
+    while (e1 != null || e2 != null) {
+      int compare = e1 == null ? 1 : e2 == null ? -1 : x1.compare(e1.getKey(), e2.getKey());
+      if (compare < 0) {
+        pushClonedEntry(e1, result);
+        e1 = nextNonEmpty(x1Iterator);
+      } else if (compare > 0) {
+        pushClonedEntry(e2, result);
+        e2 = nextNonEmpty(x2Iterator);
       } else {
-        // compare & merge
-        int compare = Integer.compareUnsigned(x1Entry.getKey(), x2Entry.getKey());
-        if (compare == 0) {
-          if (x1Entry.getValue() instanceof RoaringBitmap
-              && x2Entry.getValue() instanceof RoaringBitmap) {
-            result.pushBitmapForHigh(
-                x1Entry.getKey(),
-                RoaringBitmap.or(
-                    (RoaringBitmap) x1Entry.getValue(), (RoaringBitmap) x2Entry.getValue()));
-          } else if (x1Entry.getValue() instanceof MutableRoaringBitmap
-              && x2Entry.getValue() instanceof MutableRoaringBitmap) {
-            result.pushBitmapForHigh(
-                x1Entry.getKey(),
-                MutableRoaringBitmap.or(
-                    (MutableRoaringBitmap) x1Entry.getValue(),
-                    (MutableRoaringBitmap) x2Entry.getValue()));
-          } else {
-            throw new UnsupportedOperationException(
-                ".or(...) over "
-                    + getClassName(x1Entry.getValue())
-                    + " and "
-                    + getClassName(x2Entry.getValue()));
-          }
-          x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
-          x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
-        } else if (compare < 0) {
-          pushClonedEntry(x1Entry, result);
-          x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
+        BitmapDataProvider lowBitmap1 = e1.getValue();
+        BitmapDataProvider lowBitmap2 = e2.getValue();
+        if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
+          result.pushBitmapForHigh(
+              e1.getKey(),
+              RoaringBitmap.or((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2));
+        } else if (lowBitmap1 instanceof MutableRoaringBitmap
+            && lowBitmap2 instanceof MutableRoaringBitmap) {
+          result.pushBitmapForHigh(
+              e1.getKey(),
+              MutableRoaringBitmap.or(
+                  (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2));
         } else {
-          pushClonedEntry(x2Entry, result);
-          x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
+          throw new UnsupportedOperationException(
+              ".or(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
         }
+        e1 = nextNonEmpty(x1Iterator);
+        e2 = nextNonEmpty(x2Iterator);
       }
     }
 
@@ -969,6 +1062,64 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
   }
 
+  // The buckets of x2, sorted as those of x1: one map may be signed and the other unsigned
+  private static NavigableMap<Integer, BitmapDataProvider> bucketsInOrderOf(
+      Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
+    if (x1.signedLongs == x2.signedLongs) {
+      return x2.highToBitmap;
+    }
+    NavigableMap<Integer, BitmapDataProvider> sorted = new TreeMap<>(x1.highToBitmap.comparator());
+    sorted.putAll(x2.highToBitmap);
+    return sorted;
+  }
+
+  // Returns null when there is no non-empty bucket left
+  private static Entry<Integer, BitmapDataProvider> nextNonEmpty(
+      Iterator<Entry<Integer, BitmapDataProvider>> iterator) {
+    while (iterator.hasNext()) {
+      Entry<Integer, BitmapDataProvider> entry = iterator.next();
+      if (!entry.getValue().isEmpty()) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  // Keeps the supplier that both maps share, so that buckets added to the result later have the
+  // same class as those of x1 and x2. Otherwise, uses the default supplier.
+  private static Roaring64NavigableMap newResultOf(
+      Roaring64NavigableMap x1, Roaring64NavigableMap x2) {
+    return x1.supplier.getClass() == x2.supplier.getClass()
+        ? new Roaring64NavigableMap(x1.supplier)
+        : new Roaring64NavigableMap();
+  }
+
+  private static Roaring64NavigableMap copyOf(Roaring64NavigableMap source) {
+    if (source == null) {
+      return null;
+    }
+    Roaring64NavigableMap result =
+        new Roaring64NavigableMap(source.signedLongs, source.doCacheCardinalities, source.supplier);
+    for (Entry<Integer, BitmapDataProvider> entry : source.highToBitmap.entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        source.copyEntry(entry, result);
+      }
+    }
+    return result;
+  }
+
+  private void copyEntry(Entry<Integer, BitmapDataProvider> entry, Roaring64NavigableMap result) {
+    if (entry.getValue() instanceof RoaringBitmap
+        || entry.getValue() instanceof MutableRoaringBitmap) {
+      pushClonedEntry(entry, result);
+    } else {
+      // These paths also accept custom providers, whose interface has no clone method.
+      BitmapDataProvider copy = newRoaringBitmap();
+      entry.getValue().forEach(copy::add);
+      result.pushBitmapForHigh(entry.getKey(), copy);
+    }
+  }
+
   /**
    * In-place bitwise XOR (symmetric difference) operation. The current bitmap is modified.
    *
@@ -979,7 +1130,6 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       clear();
       return;
     }
-    boolean firstBucket = true;
 
     for (Entry<Integer, BitmapDataProvider> e2 : x2.highToBitmap.entrySet()) {
       // Keep object to prevent auto-boxing
@@ -988,6 +1138,9 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       BitmapDataProvider lowBitmap1 = this.highToBitmap.get(high);
 
       BitmapDataProvider lowBitmap2 = e2.getValue();
+      if (lowBitmap2.isEmpty()) {
+        continue;
+      }
 
       // TODO Reviewers: is it a good idea to rely on BitmapDataProvider except in methods
       // expecting an actual MutableRoaringBitmap?
@@ -1002,6 +1155,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           pushBitmapForHigh(high, lowBitmap2Clone);
         } else {
           ((RoaringBitmap) lowBitmap1).xor((RoaringBitmap) lowBitmap2);
+          removeIfEmpty(high, lowBitmap1);
         }
       } else if ((lowBitmap1 == null || lowBitmap1 instanceof MutableRoaringBitmap)
           && lowBitmap2 instanceof MutableRoaringBitmap) {
@@ -1012,19 +1166,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           pushBitmapForHigh(high, lowBitmap2Clone);
         } else {
           ((MutableRoaringBitmap) lowBitmap1).xor((MutableRoaringBitmap) lowBitmap2);
+          removeIfEmpty(high, lowBitmap1);
         }
       } else {
         throw new UnsupportedOperationException(
             ".or(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
       }
 
-      if (firstBucket) {
-        firstBucket = false;
-
-        // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
-      }
+      // x2 may order highs differently, so the first entry is not always the lowest.
+      invalidateAboveHigh(high);
     }
   }
 
@@ -1100,6 +1250,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       if (lowBitmap2 == null) {
         // None of given high values are present in x2
         thisIterator.remove();
+        // addLong must not write to the removed bucket
+        latestAddedHigh = null;
       } else {
         BitmapDataProvider lowBitmap1 = e1.getValue();
 
@@ -1112,14 +1264,17 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           throw new UnsupportedOperationException(
               ".and(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
         }
+        if (lowBitmap1.isEmpty()) {
+          thisIterator.remove();
+          latestAddedHigh = null;
+        }
       }
 
       if (firstBucket) {
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }
@@ -1134,13 +1289,13 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap and(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x2 == x1) {
-      return x1;
+      return copyOf(x1);
     }
     if (x1 == null || x2 == null) {
-      return result;
+      return new Roaring64NavigableMap();
     }
+    Roaring64NavigableMap result = newResultOf(x1, x2);
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
     while (x1Iterator.hasNext()) {
@@ -1154,13 +1309,17 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         if (lowBitmap2 instanceof RoaringBitmap && lowBitmap1 instanceof RoaringBitmap) {
           RoaringBitmap andResult =
               RoaringBitmap.and((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andResult);
+          if (!andResult.isEmpty()) {
+            result.pushBitmapForHigh(high, andResult);
+          }
         } else if (lowBitmap2 instanceof MutableRoaringBitmap
             && lowBitmap1 instanceof MutableRoaringBitmap) {
           MutableRoaringBitmap andResult =
               MutableRoaringBitmap.and(
                   (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andResult);
+          if (!andResult.isEmpty()) {
+            result.pushBitmapForHigh(high, andResult);
+          }
         } else {
           throw new UnsupportedOperationException(
               ".and(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
@@ -1192,28 +1351,28 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return x1.getLongCardinality();
     }
 
-    Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
-        x1.getHighToBitmap().entrySet().iterator();
+    Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator = x1.highToBitmap.entrySet().iterator();
     Iterator<Entry<Integer, BitmapDataProvider>> x2Iterator =
-        x2.getHighToBitmap().entrySet().iterator();
-    Entry<Integer, BitmapDataProvider> x1Entry = x1Iterator.next();
-    Entry<Integer, BitmapDataProvider> x2Entry = x2Iterator.next();
-
-    while (x1Entry != null && x2Entry != null) {
-      int highKey1 = x1Entry.getKey();
-      int highKey2 = x2Entry.getKey();
-      BitmapDataProvider lowBitmap1 = x1Entry.getValue();
-      BitmapDataProvider lowBitmap2 = x2Entry.getValue();
-
-      int compare = Integer.compareUnsigned(highKey1, highKey2);
-      if (compare == 0) {
-        if (lowBitmap2 instanceof RoaringBitmap && lowBitmap1 instanceof RoaringBitmap) {
+        bucketsInOrderOf(x1, x2).entrySet().iterator();
+    Entry<Integer, BitmapDataProvider> e1 = nextNonEmpty(x1Iterator);
+    Entry<Integer, BitmapDataProvider> e2 = nextNonEmpty(x2Iterator);
+    while (e1 != null && e2 != null) {
+      int compare = x1.compare(e1.getKey(), e2.getKey());
+      if (compare < 0) {
+        e1 = nextNonEmpty(x1Iterator);
+      } else if (compare > 0) {
+        e2 = nextNonEmpty(x2Iterator);
+      } else {
+        BitmapDataProvider lowBitmap1 = e1.getValue();
+        BitmapDataProvider lowBitmap2 = e2.getValue();
+        if (lowBitmap1 instanceof RoaringBitmap && lowBitmap2 instanceof RoaringBitmap) {
           cardinality +=
-              RoaringBitmap.andCardinality((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-        } else if (lowBitmap2 instanceof MutableRoaringBitmap
-            && lowBitmap1 instanceof MutableRoaringBitmap) {
+              RoaringBitmapPrivate.andCardinality(
+                  (RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
+        } else if (lowBitmap1 instanceof MutableRoaringBitmap
+            && lowBitmap2 instanceof MutableRoaringBitmap) {
           cardinality +=
-              MutableRoaringBitmap.andCardinality(
+              MutableRoaringBitmapPrivate.andCardinality(
                   (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
         } else {
           throw new UnsupportedOperationException(
@@ -1222,12 +1381,8 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
                   + " and "
                   + getClassName(lowBitmap2));
         }
-        x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
-        x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
-      } else if (compare < 0) {
-        x1Entry = x1Iterator.hasNext() ? x1Iterator.next() : null;
-      } else {
-        x2Entry = x2Iterator.hasNext() ? x2Iterator.next() : null;
+        e1 = nextNonEmpty(x1Iterator);
+        e2 = nextNonEmpty(x2Iterator);
       }
     }
 
@@ -1267,14 +1422,17 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           throw new UnsupportedOperationException(
               ".and(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
         }
+        if (lowBitmap1.isEmpty()) {
+          thisIterator.remove();
+          latestAddedHigh = null;
+        }
       }
 
       if (firstBucket) {
         firstBucket = false;
 
         // Invalidate the lowest high as lowest not valid
-        firstHighNotValid = minHigh(firstHighNotValid, high);
-        allValid = false;
+        invalidateAboveHigh(high);
       }
     }
   }
@@ -1289,13 +1447,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    */
   public static Roaring64NavigableMap andNot(
       final Roaring64NavigableMap x1, final Roaring64NavigableMap x2) {
-    Roaring64NavigableMap result = new Roaring64NavigableMap();
     if (x1 == x2 || x1 == null || x1.getHighToBitmap() == null) {
-      return result;
+      return new Roaring64NavigableMap();
     }
     if (x2 == null || x2.getHighToBitmap() == null) {
-      return x1;
+      return copyOf(x1);
     }
+    // Keep x1's bitmap implementation. A default RoaringBitmap bucket added later is not
+    // compatible with MutableRoaringBitmap buckets copied from x1.
+    Roaring64NavigableMap result = new Roaring64NavigableMap(x1.supplier);
 
     Iterator<Entry<Integer, BitmapDataProvider>> x1Iterator =
         x1.getHighToBitmap().entrySet().iterator();
@@ -1310,19 +1470,23 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         if (lowBitmap2 instanceof RoaringBitmap && lowBitmap1 instanceof RoaringBitmap) {
           RoaringBitmap andNotResult =
               RoaringBitmap.andNot((RoaringBitmap) lowBitmap1, (RoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andNotResult);
+          if (!andNotResult.isEmpty()) {
+            result.pushBitmapForHigh(high, andNotResult);
+          }
         } else if (lowBitmap2 instanceof MutableRoaringBitmap
             && lowBitmap1 instanceof MutableRoaringBitmap) {
           MutableRoaringBitmap andNotResult =
               MutableRoaringBitmap.andNot(
                   (MutableRoaringBitmap) lowBitmap1, (MutableRoaringBitmap) lowBitmap2);
-          result.pushBitmapForHigh(high, andNotResult);
+          if (!andNotResult.isEmpty()) {
+            result.pushBitmapForHigh(high, andNotResult);
+          }
         } else {
           throw new UnsupportedOperationException(
               ".andNot(...) over " + getClassName(lowBitmap1) + " and " + getClassName(lowBitmap2));
         }
-      } else {
-        result.pushBitmapForHigh(high, lowBitmap1);
+      } else if (!lowBitmap1.isEmpty()) {
+        x1.copyEntry(e1, result);
       }
     }
     result.resetPerfHelpers();
@@ -1392,6 +1556,66 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     final Iterator<Map.Entry<Integer, BitmapDataProvider>> it = highToBitmap.entrySet().iterator();
 
     return toIterator(it, false);
+  }
+
+  @Override
+  public LongStream stream() {
+    // Cardinality may drop empty buckets. Do that before taking an iterator over the map.
+    long cardinality = getLongCardinality();
+    int characteristics = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED;
+    // A signed map is already in natural order. An unsigned map is sorted when its nonempty
+    // endpoint buckets have the same sign. flip() can leave an empty bucket behind.
+    // Cardinality above already dropped those buckets when the cache is on, and recorded
+    // the endpoints when it is not.
+    if (signedLongs || cardinality == 0 || unsignedHighsShareSign()) {
+      characteristics |= Spliterator.SORTED;
+    }
+    Spliterator.OfLong spliterator =
+        Spliterators.spliterator(
+            new ImmutableLongBitmapDataProvider.RoaringOfLong(getLongIterator()),
+            cardinality,
+            characteristics);
+    return StreamSupport.longStream(spliterator, false);
+  }
+
+  private boolean unsignedHighsShareSign() {
+    if (doCacheCardinalities) {
+      // getLongCardinality() just refreshed the cache, dropping empty buckets.
+      // The cached highs are in unsigned order, so the two ends are enough.
+      int n = highToBitmap.size();
+      if (n == 0) {
+        return true;
+      }
+      if (sortedHighs.length >= n) {
+        int first = sortedHighs[0];
+        int last = sortedHighs[n - 1];
+        return (first >= 0) == (last >= 0);
+      }
+    } else if (!unsignedEndpointsKnown) {
+      return true;
+    } else {
+      return (firstNonEmptyHigh >= 0) == (lastNonEmptyHigh >= 0);
+    }
+    return unsignedHighKeysShareSign();
+  }
+
+  private boolean unsignedHighKeysShareSign() {
+    Integer firstHigh = null;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        firstHigh = entry.getKey();
+        break;
+      }
+    }
+    if (firstHigh == null) {
+      return true;
+    }
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.descendingMap().entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        return (firstHigh >= 0) == (entry.getKey() >= 0);
+      }
+    }
+    return true;
   }
 
   protected LongIterator toIterator(
@@ -1530,12 +1754,28 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
             ".repairAfterLazy is not supported for " + lowBitmap.getClass());
       }
     }
+    // A query between the union and this repair may have cached the lazy sums.
+    // Drop that same range again. An invalid boundary that is already earlier stays.
+    if (pendingLazyOr) {
+      invalidateAboveHigh(pendingLazyOrHigh);
+      pendingLazyOr = false;
+    }
   }
 
   /**
-   * Use a run-length encoding where it is estimated as more space efficient
+   * Use a run-length encoding where it is more space efficient, and an array or bitmap
+   * encoding where it is not.
    *
-   * @return whether a change was applied
+   * <p>Mutating a bitmap that contains run containers (for example with {@code add},
+   * {@code remove}, {@code flip}, range additions or removals, or {@code limit}) does not always
+   * convert a run container back to an array or bitmap container when the runs stop being the
+   * most compact encoding. Such a container can then use more memory and serialized space than
+   * needed: in the worst case, the runs of one 65536-value chunk can take about 128 KiB where a
+   * bitmap container takes 8 KiB. Calling this method again after such mutations converts these
+   * containers back to their most compact encoding and recovers that space. Consider calling it
+   * before serializing a bitmap that was mutated since its last call.
+   *
+   * @return true if the bitmap contains at least one run container after the call
    */
   public boolean runOptimize() {
     boolean hasChanged = false;
@@ -1547,6 +1787,33 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       }
     }
     return hasChanged;
+  }
+
+  /**
+   * Validate the content of the bitmap. Useful after deserialization.
+   *
+   * It checks that each 32-bit bitmap is well formed, as {@link RoaringBitmap#validate()} does:
+   * keys are sorted, and each container is consistent with its type. It does not check that each
+   * container uses the most compact encoding: call {@link #runOptimize()} for that.
+   *
+   * Only {@link RoaringBitmap} and {@link MutableRoaringBitmap} 32-bit bitmaps are checked: those
+   * from another {@link BitmapDataProviderSupplier} are assumed to be valid.
+   *
+   * @return true if the content is valid.
+   */
+  public boolean validate() {
+    for (BitmapDataProvider lowBitmap : highToBitmap.values()) {
+      if (lowBitmap instanceof RoaringBitmap) {
+        if (!((RoaringBitmap) lowBitmap).validate()) {
+          return false;
+        }
+      } else if (lowBitmap instanceof MutableRoaringBitmap) {
+        if (!((MutableRoaringBitmap) lowBitmap).validate()) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   /**
@@ -1654,19 +1921,23 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserializeLegacy(DataInput in) throws IOException {
-    this.clear();
-
-    signedLongs = in.readBoolean();
+    boolean deserializedSignedLongs = in.readBoolean();
 
     int nbHighs = in.readInt();
-
-    // Other NavigableMap may accept a target capacity
-    if (signedLongs) {
-      highToBitmap = new TreeMap<>();
-    } else {
-      highToBitmap = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    if (nbHighs < 0) {
+      throw new IOException("Invalid legacy serialization bucket count");
     }
 
+    // Build into a separate map, so that a malformed input leaves this bitmap unchanged
+    // Other NavigableMap may accept a target capacity
+    NavigableMap<Integer, BitmapDataProvider> deserialized;
+    if (deserializedSignedLongs) {
+      deserialized = new TreeMap<>();
+    } else {
+      deserialized = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    }
+
+    boolean hasEmptyBucket = false;
     for (int i = 0; i < nbHighs; i++) {
       int high = in.readInt();
       BitmapDataProvider provider = newRoaringBitmap();
@@ -1678,9 +1949,19 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
         throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
       }
 
-      highToBitmap.put(high, provider);
+      // Empty buckets are kept until the end, so that their keys count as duplicates too
+      if (deserialized.put(high, provider) != null) {
+        throw new IOException("Bucket keys must be distinct");
+      }
+      hasEmptyBucket |= provider.isEmpty();
+    }
+    if (hasEmptyBucket) {
+      // drop empty buckets, as deserializePortable does: they hold no value
+      deserialized.values().removeIf(BitmapDataProvider::isEmpty);
     }
 
+    signedLongs = deserializedSignedLongs;
+    highToBitmap = deserialized;
     resetPerfHelpers();
   }
 
@@ -1697,19 +1978,20 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
    * @throws IOException Signals that an I/O exception has occurred.
    */
   public void deserializePortable(DataInput in) throws IOException {
-    this.clear();
-
-    // Portable format handles only unsigned longs
-    signedLongs = false;
-
     // Read from LittleEndian to BigEndian
     long nbHighs = Long.reverseBytes(in.readLong());
+    LongUtils.checkPortableBucketCount(nbHighs);
 
-    // Other NavigableMap may accept a target capacity
-    highToBitmap = new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    // Build into a separate map, so that a malformed input leaves this bitmap unchanged
+    NavigableMap<Integer, BitmapDataProvider> deserialized =
+        new TreeMap<>(RoaringIntPacking.unsignedComparator());
 
-    for (int i = 0; i < nbHighs; i++) {
+    long previousHigh = -1;
+    for (long i = 0; i < nbHighs; i++) {
       int high = Integer.reverseBytes(in.readInt());
+      long unsignedHigh = Integer.toUnsignedLong(high);
+      LongUtils.checkPortableBucketKey(unsignedHigh, previousHigh);
+      previousHigh = unsignedHigh;
       BitmapDataProvider provider = newRoaringBitmap();
       if (provider instanceof RoaringBitmap) {
         ((RoaringBitmap) provider).deserialize(in);
@@ -1718,10 +2000,77 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       } else {
         throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
       }
-
-      highToBitmap.put(high, provider);
+      putPortableBucket(deserialized, high, provider);
     }
+    setPortableBuckets(deserialized);
+  }
 
+  /**
+   * Deserializes this bitmap from the portable 64-bit format, reading from the buffer's position.
+   *
+   * <p>The format is specified at
+   * https://github.com/RoaringBitmap/RoaringFormatSpec#extention-for-64-bit-implementations.
+   * Bucket count and key order are checked; container contents are not. On success, the buffer's
+   * position is moved past the bitmap. If reading fails, the bitmap and the buffer's position are
+   * unchanged. The buffer's byte order does not matter, and is left unchanged.
+   *
+   * <p>When the bytes come from an untrusted source, call {@link #validate()} after
+   * deserialization.
+   *
+   * @param buffer the serialized bitmap, from its position to its limit
+   * @throws IOException if the input is truncated or a checked header or key is invalid
+   */
+  public void deserializePortable(ByteBuffer buffer) throws IOException {
+    ByteBuffer in = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    NavigableMap<Integer, BitmapDataProvider> deserialized =
+        new TreeMap<>(RoaringIntPacking.unsignedComparator());
+    try {
+      long nbHighs = in.getLong();
+      LongUtils.checkPortableBucketCount(nbHighs);
+
+      long previousHigh = -1;
+      for (long i = 0; i < nbHighs; i++) {
+        int high = in.getInt();
+        long unsignedHigh = Integer.toUnsignedLong(high);
+        LongUtils.checkPortableBucketKey(unsignedHigh, previousHigh);
+        previousHigh = unsignedHigh;
+
+        int size = LongUtils.portableBucketSize(in);
+        // Give the bucket reader its own position; in advances by the serialized bucket size below.
+        ByteBuffer bucket = in.slice();
+        BitmapDataProvider provider = newRoaringBitmap();
+        if (provider instanceof RoaringBitmap) {
+          ((RoaringBitmap) provider).deserialize(bucket);
+        } else if (provider instanceof MutableRoaringBitmap) {
+          ((MutableRoaringBitmap) provider).deserialize(bucket);
+        } else {
+          throw new UnsupportedEncodingException("Cannot deserialize a " + provider.getClass());
+        }
+        in.position(in.position() + size);
+        putPortableBucket(deserialized, high, provider);
+      }
+    } catch (BufferUnderflowException e) {
+      throw LongUtils.truncatedPortableInput(e);
+    }
+    setPortableBuckets(deserialized);
+    buffer.position(buffer.position() + in.position());
+  }
+
+  private static void putPortableBucket(
+      NavigableMap<Integer, BitmapDataProvider> deserialized,
+      int high,
+      BitmapDataProvider provider) {
+    // skip empty buckets, as Roaring64Bitmap does: they hold no value
+    // A bucket with a malformed container of cardinality 0 is kept, for validate() to reject it
+    if (!provider.isEmpty()) {
+      deserialized.put(high, provider);
+    }
+  }
+
+  private void setPortableBuckets(NavigableMap<Integer, BitmapDataProvider> deserialized) {
+    // Portable format handles only unsigned longs
+    signedLongs = false;
+    highToBitmap = deserialized;
     resetPerfHelpers();
   }
 
@@ -1895,12 +2244,7 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     if (bitmap != null) {
       int low = low(x);
       bitmap.remove(low);
-
-      if (bitmap.isEmpty()) {
-        // Remove the prefix from highToBitmap map
-        highToBitmap.remove(high);
-        latestAddedHigh = null;
-      }
+      removeIfEmpty(high, bitmap);
 
       // Invalidate only if actually modified
       invalidateAboveHigh(high);
@@ -1916,7 +2260,15 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
 
   @Override
   public int hashCode() {
-    return highToBitmap.hashCode();
+    // a sum, because equal bitmaps may order their keys differently (signed or unsigned)
+    int hashCode = 0;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      // in-place operations may leave empty buckets behind: equals ignores them
+      if (!entry.getValue().isEmpty()) {
+        hashCode += ContainerHash.hashEntry(entry.getKey(), entry.getValue().hashCode());
+      }
+    }
+    return hashCode;
   }
 
   @Override
@@ -1931,12 +2283,38 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
       return false;
     }
     Roaring64NavigableMap other = (Roaring64NavigableMap) obj;
-    return Objects.equals(highToBitmap, other.highToBitmap);
+    // An empty bucket holds no value, so it is the same as a missing one
+    if (highToBitmap.size() != other.highToBitmap.size()
+        && countNonEmptyBuckets() != other.countNonEmptyBuckets()) {
+      return false;
+    }
+    int nonEmptyBuckets = 0;
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      BitmapDataProvider bitmap = entry.getValue();
+      if (!bitmap.isEmpty()) {
+        if (!bitmap.equals(other.highToBitmap.get(entry.getKey()))) {
+          return false;
+        }
+        nonEmptyBuckets++;
+      }
+    }
+    return nonEmptyBuckets == other.highToBitmap.size()
+        || nonEmptyBuckets == other.countNonEmptyBuckets();
+  }
+
+  private int countNonEmptyBuckets() {
+    int count = 0;
+    for (BitmapDataProvider bitmap : highToBitmap.values()) {
+      if (!bitmap.isEmpty()) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /**
-   * clone current Roaring64NavigableMap instance, the new cloned instance will have
-   * the same serialization mode with this one.
+   * Clone this instance, preserving its values and signed ordering independently of the public
+   * serialization mode.
    * <p>
    * *NOTE* This can only handle instances where {@link #serializedSizeInBytes} &lt; Integer.MAX_VALUE,
    * otherwise an UnsupportedOperationException will be thrown.
@@ -1949,11 +2327,12 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
     }
     try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream dataOutput = new DataOutputStream(baos)) {
-      serialize(dataOutput);
+      // Cloning must preserve signed ordering independently of the public serialization mode.
+      serializeLegacy(dataOutput);
       Roaring64NavigableMap freshOne = new Roaring64NavigableMap();
       try (ByteArrayInputStream bais = new ByteArrayInputStream(baos.toByteArray());
           DataInputStream dataInput = new DataInputStream(bais)) {
-        freshOne.deserialize(dataInput);
+        freshOne.deserializeLegacy(dataInput);
         return freshOne;
       } catch (Exception e) {
         throw new RuntimeException("fail to deserialize", e);
@@ -1991,28 +2370,32 @@ public class Roaring64NavigableMap implements Externalizable, LongBitmapDataProv
           lowBitmap.add(low);
         }
       }
+      // Flipping away the last value must not leave an empty bucket behind
+      removeIfEmpty(high, lowBitmap);
     }
 
     invalidateAboveHigh(high);
   }
 
-  private void assertNonEmpty() {
-    if (isEmpty()) {
-      throw new NoSuchElementException("Empty " + this.getClass().getSimpleName());
-    }
-  }
-
   @Override
   public long first() {
-    assertNonEmpty();
-    Map.Entry<Integer, BitmapDataProvider> firstEntry = highToBitmap.firstEntry();
-    return RoaringIntPacking.pack(firstEntry.getKey(), firstEntry.getValue().first());
+    // skip empty buckets, which hold no value
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        return RoaringIntPacking.pack(entry.getKey(), entry.getValue().first());
+      }
+    }
+    throw new NoSuchElementException("Empty " + this.getClass().getSimpleName());
   }
 
   @Override
   public long last() {
-    assertNonEmpty();
-    Map.Entry<Integer, BitmapDataProvider> lastEntry = highToBitmap.lastEntry();
-    return RoaringIntPacking.pack(lastEntry.getKey(), lastEntry.getValue().last());
+    // skip empty buckets, which hold no value
+    for (Map.Entry<Integer, BitmapDataProvider> entry : highToBitmap.descendingMap().entrySet()) {
+      if (!entry.getValue().isEmpty()) {
+        return RoaringIntPacking.pack(entry.getKey(), entry.getValue().last());
+      }
+    }
+    throw new NoSuchElementException("Empty " + this.getClass().getSimpleName());
   }
 }

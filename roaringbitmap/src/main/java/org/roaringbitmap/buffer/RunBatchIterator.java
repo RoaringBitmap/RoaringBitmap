@@ -58,11 +58,10 @@ public final class RunBatchIterator implements ContainerBatchIterator {
 
   @Override
   public void advanceIfNeeded(char target) {
-    do {
+    while (run < runs.numberOfRuns()) {
       int runStart = runs.getValue(run);
       int runLength = runs.getLength(run);
-      if (runStart > target) {
-        cursor = 0;
+      if (runStart + cursor >= target) {
         break;
       }
       int offset = target - runStart;
@@ -72,7 +71,7 @@ public final class RunBatchIterator implements ContainerBatchIterator {
       }
       ++run;
       cursor = 0;
-    } while (run != runs.numberOfRuns());
+    }
   }
 
   void wrap(MappeableRunContainer runs) {

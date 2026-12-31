@@ -1,8 +1,46 @@
 package org.roaringbitmap.longlong;
 
+import org.roaringbitmap.RoaringBitmap;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+
 public class LongUtils {
 
   public static final long MAX_UNSIGNED_INT = Integer.toUnsignedLong(0xFFFFFFFF);
+
+  static void checkPortableBucketCount(long bucketCount) throws IOException {
+    if (bucketCount < 0 || bucketCount > MAX_UNSIGNED_INT) {
+      throw new IOException("Invalid portable serialization bucket count");
+    }
+  }
+
+  static void checkPortableBucketKey(long high32, long previousHigh32) throws IOException {
+    if (high32 <= previousHigh32) {
+      // a duplicate key would otherwise silently replace the previous bucket
+      throw new IOException("Bucket keys must be strictly increasing");
+    }
+  }
+
+  /**
+   * Returns the size of the serialized 32-bit bitmap at the buffer's position: one bucket of the
+   * portable 64-bit format.
+   */
+  static int portableBucketSize(ByteBuffer in) throws IOException {
+    int size = RoaringBitmap.portableDeserializeSize(in);
+    if (size == 0) {
+      throw new IOException("Truncated or invalid portable serialization bucket");
+    }
+    return size;
+  }
+
+  static EOFException truncatedPortableInput(BufferUnderflowException cause) {
+    EOFException e = new EOFException("Truncated portable serialization");
+    e.initCause(cause);
+    return e;
+  }
 
   /**
    * get the high 48 bit parts of the input data

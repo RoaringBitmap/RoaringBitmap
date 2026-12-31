@@ -3,12 +3,14 @@ package org.roaringbitmap.bsi.longlong;
 import org.roaringbitmap.bsi.BitmapSliceIndex;
 import org.roaringbitmap.bsi.Pair;
 import org.roaringbitmap.bsi.WritableUtils;
+import org.roaringbitmap.longlong.PeekableLongIterator;
 import org.roaringbitmap.longlong.Roaring64Bitmap;
 
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -250,20 +252,25 @@ public class Roaring64BitmapSliceIndex {
     this.runOptimized = buffer.get() == (byte) 1;
 
     // read ebm
-    Roaring64Bitmap ebm = new Roaring64Bitmap();
-    ebm.deserialize(buffer);
-    this.ebM = ebm;
-    // read back
-    buffer.position(buffer.position() + ebm.getSizeInBytes());
+    this.ebM = readBitmap(buffer);
     int bitDepth = buffer.getInt();
     Roaring64Bitmap[] ba = new Roaring64Bitmap[bitDepth];
     for (int i = 0; i < bitDepth; i++) {
-      Roaring64Bitmap rb = new Roaring64Bitmap();
-      rb.deserialize(buffer);
-      ba[i] = rb;
-      buffer.position(buffer.position() + rb.getSizeInBytes());
+      ba[i] = readBitmap(buffer);
     }
     this.bA = ba;
+  }
+
+  /**
+   * Reads one bitmap and leaves the buffer just past it. A little-endian duplicate reports the
+   * bytes actually read. serializedSizeInBytes() can be smaller after empty containers are dropped.
+   */
+  private static Roaring64Bitmap readBitmap(ByteBuffer buffer) throws IOException {
+    ByteBuffer littleEndian = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+    Roaring64Bitmap rb = new Roaring64Bitmap();
+    rb.deserialize(littleEndian);
+    buffer.position(buffer.position() + littleEndian.position());
+    return rb;
   }
 
   public int serializedSizeInBytes() {
@@ -286,18 +293,48 @@ public class Roaring64BitmapSliceIndex {
    */
   public void setValue(long columnId, long value) {
     ensureCapacityInternal(value, value);
-    setValueInternal(columnId, value);
+    setValueInternal(columnId, value, populatedSliceMask());
   }
 
-  private void setValueInternal(long columnId, long value) {
-    for (int i = 0; i < this.bitCount(); i += 1) {
-      if ((value & (1L << i)) > 0) {
-        this.bA[i].add(columnId);
-      } else {
-        this.bA[i].remove(columnId);
+  // Slices that never received a bit stay out of the mask. remove() allocates a key
+  // even when the slice does not hold the column.
+  private long populatedSliceMask() {
+    long mask = 0;
+    int depth = Math.min(this.bA.length, 64);
+    for (int i = 0; i < depth; i++) {
+      if (!this.bA[i].isEmpty()) {
+        mask |= 1L << i;
       }
     }
+    return mask;
+  }
+
+  private long setValueInternal(long columnId, long value, long populated) {
+    int depth = this.bA.length;
+    int width = 64 - Long.numberOfLeadingZeros(value);
+    if (width > depth) {
+      width = depth;
+    }
+    long added = 0;
+    for (int i = 0; i < width; i++) {
+      if (((value >>> i) & 1L) != 0) {
+        this.bA[i].add(columnId);
+        added |= 1L << i;
+      }
+    }
+    // Clear the stored bits that the new value drops. A column missing from ebM can still
+    // have bits, as callers can edit the existence bitmap and the slices.
+    long pending = populated & ~value;
+    while (pending != 0) {
+      int i = Long.numberOfTrailingZeros(pending);
+      this.bA[i].remove(columnId);
+      pending &= pending - 1;
+    }
+    for (int i = 64; i < depth; i++) {
+      this.bA[i].remove(columnId);
+    }
     this.ebM.add(columnId);
+    return populated | added;
   }
 
   private void ensureCapacityInternal(long minValue, long maxValue) {
@@ -305,11 +342,15 @@ public class Roaring64BitmapSliceIndex {
       this.minValue = minValue;
       this.maxValue = maxValue;
       grow(64 - Long.numberOfLeadingZeros(maxValue));
-    } else if (this.minValue > minValue) {
-      this.minValue = minValue;
-    } else if (this.maxValue < maxValue) {
-      this.maxValue = maxValue;
-      grow(64 - Long.numberOfLeadingZeros(maxValue));
+    } else {
+      // A batch can move both ends. Only a higher maximum needs another slice.
+      if (this.minValue > minValue) {
+        this.minValue = minValue;
+      }
+      if (this.maxValue < maxValue) {
+        this.maxValue = maxValue;
+        grow(64 - Long.numberOfLeadingZeros(maxValue));
+      }
     }
   }
 
@@ -319,7 +360,6 @@ public class Roaring64BitmapSliceIndex {
     if (oldBitDepth >= newBitDepth) {
       return;
     }
-
 
     Roaring64Bitmap[] newBA = Arrays.copyOf(this.bA, newBitDepth);
 
@@ -336,8 +376,9 @@ public class Roaring64BitmapSliceIndex {
     long minValue =
         values.stream().mapToLong(Pair::getRight).filter(Objects::nonNull).min().getAsLong();
     ensureCapacityInternal(minValue, maxValue);
+    long populated = populatedSliceMask();
     for (Pair<Long, Long> pair : values) {
-      setValueInternal(pair.getKey(), pair.getValue());
+      populated = setValueInternal(pair.getKey(), pair.getValue(), populated);
     }
   }
 
@@ -424,15 +465,15 @@ public class Roaring64BitmapSliceIndex {
       case EQ:
         return EQ;
       case NEQ:
-        return Roaring64Bitmap.andNot(fixedFoundSet, EQ);
+        return Roaring64Bitmap.andNot(Roaring64Bitmap.and(this.ebM, fixedFoundSet), EQ);
       case GT:
         return Roaring64Bitmap.and(GT, fixedFoundSet);
       case LT:
         return Roaring64Bitmap.and(LT, fixedFoundSet);
       case LE:
-        return Roaring64Bitmap.and(Roaring64Bitmap.or(LT, EQ), fixedFoundSet);
+        return Roaring64Bitmap.or(Roaring64Bitmap.and(LT, fixedFoundSet), EQ);
       case GE:
-        return Roaring64Bitmap.and(Roaring64Bitmap.or(GT, EQ), fixedFoundSet);
+        return Roaring64Bitmap.or(Roaring64Bitmap.and(GT, fixedFoundSet), EQ);
       default:
         throw new IllegalArgumentException("");
     }
@@ -542,6 +583,8 @@ public class Roaring64BitmapSliceIndex {
       case NEQ:
         if (minValue == maxValue) {
           return minValue == startOrValue ? empty : all;
+        } else if (startOrValue < minValue || startOrValue > maxValue) {
+          return all;
         }
 
         break;
@@ -578,11 +621,13 @@ public class Roaring64BitmapSliceIndex {
     if (null == foundSet || foundSet.isEmpty()) {
       return new Roaring64Bitmap();
     }
-    if (k >= foundSet.getLongCardinality()) {
-      return foundSet;
+    // A column missing from the index is not a stored zero.
+    Roaring64Bitmap candidates = Roaring64Bitmap.and(foundSet, this.ebM);
+    if (candidates.isEmpty() || k >= candidates.getLongCardinality()) {
+      return candidates;
     }
     Roaring64Bitmap re = new Roaring64Bitmap();
-    Roaring64Bitmap candidates = foundSet.clone();
+    long target = k;
 
     for (int x = this.bitCount() - 1; x >= 0 && !candidates.isEmpty() && k > 0; x--) {
       long cardinality = Roaring64Bitmap.and(candidates, this.bA[x]).getLongCardinality();
@@ -593,6 +638,18 @@ public class Roaring64BitmapSliceIndex {
         re.or(Roaring64Bitmap.and(candidates, this.bA[x]));
         candidates.andNot(this.bA[x]);
         k -= cardinality;
+      }
+    }
+    // Remaining candidates share the next value, including zero. Take enough to reach k.
+    if (re.getLongCardinality() < target) {
+      long skip = candidates.getLongCardinality() + re.getLongCardinality() - target;
+      PeekableLongIterator it = candidates.getLongIterator();
+      while (it.hasNext() && skip > 0) {
+        it.next();
+        skip--;
+      }
+      while (it.hasNext()) {
+        re.addLong(it.next());
       }
     }
     return re;
